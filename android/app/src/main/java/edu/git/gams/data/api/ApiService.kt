@@ -6,8 +6,22 @@ import retrofit2.http.*
 
 interface ApiService {
 
+    @GET("api/auth/courses")
+    suspend fun getPublicCourses(
+        @Query("semester") semester: Int = 7
+    ): Response<CoursesResponse>
+
+    @POST("api/auth/register")
+    suspend fun register(@Body request: RegisterRequest): Response<LoginResponse>
+
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): Response<LoginResponse>
+
+    @POST("api/auth/forgot-password")
+    suspend fun forgotPassword(@Body request: ForgotPasswordRequest): Response<ForgotPasswordResponse>
+
+    @POST("api/auth/reset-password")
+    suspend fun resetPassword(@Body request: ResetPasswordRequest): Response<SimpleApiResponse>
 
     @GET("api/sessions/teacher/courses")
     suspend fun getTeacherCourses(

@@ -9,6 +9,35 @@ data class LoginRequest(
     val deviceId: String? = null
 )
 
+data class RegisterRequest(
+    val name: String,
+    val collegeId: String,
+    val email: String,
+    val password: String,
+    val role: String,
+    val semester: Int = 7,
+    val division: String = "A",
+    val courseIds: List<String> = emptyList(),
+    val deviceId: String? = null
+)
+
+data class ForgotPasswordRequest(
+    val collegeId: String,
+    val email: String,
+    val deviceId: String? = null
+)
+
+data class ForgotPasswordResponse(
+    val success: Boolean,
+    val resetToken: String?,
+    val message: String?
+)
+
+data class ResetPasswordRequest(
+    val resetToken: String,
+    val newPassword: String
+)
+
 data class UserDto(
     val id: String,
     val collegeId: String,
