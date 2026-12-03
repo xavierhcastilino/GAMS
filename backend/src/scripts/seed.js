@@ -65,10 +65,10 @@ async function seedDatabase() {
 
     // 3. 7th Semester Students (Division A)
     const studentSpecs = [
-      { collegeId: '21CS001', name: 'Rahul Verma', email: 'rahul.21cs@git.edu', seed: 1.234 },
-      { collegeId: '21CS002', name: 'Priya Sharma', email: 'priya.21cs@git.edu', seed: 5.678 },
-      { collegeId: '21CS003', name: 'Amit Patel', email: 'amit.21cs@git.edu', seed: 9.101 },
-      { collegeId: '21CS004', name: 'Sneha Rao', email: 'sneha.21cs@git.edu', seed: 3.456 },
+      { collegeId: '24CS407', name: 'Xavier Castilino', email: 'xavier.24cs407@git.edu', seed: 1.234 },
+      { collegeId: '24CS400', name: 'Aditya Walvekar', email: 'aditya.24cs400@git.edu', seed: 5.678 },
+      { collegeId: '23CS043', name: 'Chetana Budavi', email: 'chetana.23cs043@git.edu', seed: 9.101 },
+      { collegeId: '23CS024', name: 'Anushka Mandolkar', email: 'anushka.23cs024@git.edu', seed: 3.456 },
     ];
 
     const students = [];
@@ -126,8 +126,8 @@ async function seedDatabase() {
       code: 'CS704',
       name: 'Internet of Things (Elective)',
       department: 'CSE',
-      semester: 7,
       divisions: ['A'],
+      semester: 7,
       teacherIds: [teacher._id],
       studentIds: [s2._id, s4._id],
     });
@@ -160,10 +160,10 @@ async function seedDatabase() {
     console.log('Password for all accounts: password123');
     console.log('  Teacher: T101 (Prof. Ananya Sen)');
     console.log('  Students (Sem 7, Div A):');
-    console.log('    21CS001 (Rahul Verma)  -> CS701, CS702, CS703');
-    console.log('    21CS002 (Priya Sharma) -> CS701, CS702, CS704');
-    console.log('    21CS003 (Amit Patel)   -> CS701, CS702, CS703');
-    console.log('    21CS004 (Sneha Rao)    -> CS701, CS702, CS704');
+    console.log('    24CS407 (Xavier Castilino)  -> CS701, CS702, CS703');
+    console.log('    24CS400 (Aditya Walvekar)   -> CS701, CS702, CS704');
+    console.log('    23CS043 (Chetana Budavi)    -> CS701, CS702, CS703');
+    console.log('    23CS024 (Anushka Mandolkar) -> CS701, CS702, CS704');
     console.log(`  Sample closed session created for ${cs701.code}`);
     console.log('========================================================');
 

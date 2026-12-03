@@ -2,7 +2,7 @@ import os
 import io
 import base64
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 import cv2
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -50,15 +50,23 @@ class CompareRequest(BaseModel):
     threshold: Optional[float] = 0.363
 
 
-def decode_image_base64(base64_str: str) -> np.ndarray:
+def decode_image_base64(base64_str: str) -> tuple[np.ndarray, Image.Image]:
     try:
         if "," in base64_str:
             base64_str = base64_str.split(",")[1]
         img_bytes = base64.b64decode(base64_str)
-        img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(img_bytes))).convert("RGB")
+        return cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR), img
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid image encoding: {str(e)}")
+
+
+def make_thumbnail_base64(pil_img: Image.Image, max_size: int = 400) -> str:
+    thumb = pil_img.copy()
+    thumb.thumbnail((max_size, max_size))
+    buf = io.BytesIO()
+    thumb.save(buf, format="JPEG", quality=80)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def extract_sface_embedding(bgr_image: np.ndarray) -> Optional[List[float]]:
@@ -117,7 +125,7 @@ def extract_embedding(payload: ExtractRequest):
     if not payload.imageBase64:
         raise HTTPException(status_code=400, detail="imageBase64 is required")
 
-    cv_img = decode_image_base64(payload.imageBase64)
+    cv_img, pil_img = decode_image_base64(payload.imageBase64)
     emb = extract_sface_embedding(cv_img)
     if emb is None:
         raise HTTPException(status_code=422, detail="No clear face detected in the image")
@@ -127,13 +135,14 @@ def extract_embedding(payload: ExtractRequest):
         "faceDetected": True,
         "embedding": emb,
         "dimension": len(emb),
+        "thumbnailBase64": make_thumbnail_base64(pil_img),
     }
 
 
 @app.post("/compare-face")
 def compare_face(payload: CompareRequest):
     threshold = payload.threshold if payload.threshold is not None else 0.363
-    cv_img = decode_image_base64(payload.imageBufferBase64)
+    cv_img, _ = decode_image_base64(payload.imageBufferBase64)
     selfie_embedding = extract_sface_embedding(cv_img)
 
     if selfie_embedding is None:
