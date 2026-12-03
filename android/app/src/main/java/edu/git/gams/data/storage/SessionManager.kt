@@ -1,12 +1,15 @@
 package edu.git.gams.data.storage
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
 import edu.git.gams.data.model.UserDto
 import java.util.UUID
 
 class SessionManager(context: Context) {
-    private val prefs: SharedPreferences = context.getSharedPreferences("gams_prefs", Context.MODE_PRIVATE)
+    private val appContext: Context = context.applicationContext
+    private val prefs: SharedPreferences = appContext.getSharedPreferences("gams_prefs", Context.MODE_PRIVATE)
 
     companion object {
         private const val KEY_TOKEN = "jwt_token"
@@ -20,9 +23,16 @@ class SessionManager(context: Context) {
     }
 
     /**
-     * Retrieves or generates a persistent device UUID for hardware binding (FR-2).
+     * Retrieves a persistent device identifier scoped to this device and release signing key (FR-2).
+     * Prefers Settings.Secure.ANDROID_ID so reinstalling the app on the same device keeps the binding intact.
      */
+    @SuppressLint("HardwareIds")
     fun getDeviceId(): String {
+        val androidId = Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
+        if (!androidId.isNullOrBlank() && androidId != "9774d56d682e549c") {
+            return "dev-$androidId"
+        }
+
         var deviceId = prefs.getString(KEY_DEVICE_ID, null)
         if (deviceId.isNullOrEmpty()) {
             deviceId = "dev-" + UUID.randomUUID().toString()
