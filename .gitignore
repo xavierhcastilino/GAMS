@@ -21,7 +21,11 @@ yarn-error.log*
 .env.*.local
 *.pem
 *.key
+*.jks
+*.keystore
+keystore.properties
 backend/enrolled_photos/
+releases/
 
 # Android & Gradle
 .gradle/
