@@ -7,11 +7,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -24,23 +25,27 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.gson.Gson
 import edu.git.gams.audio.UltrasonicReceiver
 import edu.git.gams.camera.CameraXPreview
 import edu.git.gams.camera.FaceStatus
 import edu.git.gams.camera.captureAndProcessSelfie
 import edu.git.gams.data.api.ApiClient
-import edu.git.gams.data.model.ActiveSessionDto
-import edu.git.gams.data.model.CourseDto
-import edu.git.gams.data.model.MarkAttendanceRequest
+import edu.git.gams.data.model.*
 import edu.git.gams.data.storage.SessionManager
 import edu.git.gams.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 enum class StudentFlowStep {
-    CHECK_SESSION,
+    DASHBOARD,
+    SUBJECT_HISTORY,
     LISTEN_ULTRASONIC,
     CAMERA_GATE,
     SUBMITTING,
@@ -56,587 +61,445 @@ fun StudentScreen(
     val coroutineScope = rememberCoroutineScope()
     val token = "Bearer " + (sessionManager.getToken() ?: "")
 
-    var currentStep by remember { mutableStateOf(StudentFlowStep.CHECK_SESSION) }
-    var activeSession by remember { mutableStateOf<ActiveSessionDto?>(null) }
-    var alreadyMarkedStatus by remember { mutableStateOf<String?>(null) }
-    var isCheckingSession by remember { mutableStateOf(false) }
-    var isLaunchingDemo by remember { mutableStateOf(false) }
+    var currentStep by remember { mutableStateOf(StudentFlowStep.DASHBOARD) }
+    var dashboard by remember { mutableStateOf<StudentDashboardResponse?>(null) }
+    var isLoadingDashboard by remember { mutableStateOf(true) }
+    var dashboardError by remember { mutableStateOf<String?>(null) }
 
-    // Audio Receiver State
+    // Selected active session to mark
+    var selectedSession by remember { mutableStateOf<ActiveSessionDto?>(null) }
+
+    // Subject History View State
+    var historyCourse by remember { mutableStateOf<CourseDto?>(null) }
+    var courseHistory by remember { mutableStateOf<List<CourseHistoryItemDto>>(emptyList()) }
+    var isLoadingHistory by remember { mutableStateOf(false) }
+
+    // Audio Receiver State (no DEV-TOKEN bypass)
     val receiver = remember { UltrasonicReceiver() }
-    var decodedToken by remember { mutableStateOf<String?>("DEV-TOKEN") }
+    var decodedToken by remember { mutableStateOf<String?>(null) }
     var listenCountdown by remember { mutableStateOf(30) }
     var listenError by remember { mutableStateOf<String?>(null) }
 
     // Camera Gate State
     var faceStatus by remember { mutableStateOf<FaceStatus>(FaceStatus.NoFace) }
     var imageCaptureInstance by remember { mutableStateOf<ImageCapture?>(null) }
-    var capturedSelfieBase64 by remember { mutableStateOf<String?>(null) }
 
-    // Submission Result
+    // Submission Result State
     var attendanceResultStatus by remember { mutableStateOf<String?>(null) }
     var attendanceMessage by remember { mutableStateOf<String?>(null) }
     var matchScore by remember { mutableStateOf<Float?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose {
-            receiver.stopListening()
-        }
+        onDispose { receiver.stopListening() }
     }
 
-    fun fetchActiveSession() {
-        isCheckingSession = true
+    fun fetchDashboard() {
+        isLoadingDashboard = true
+        dashboardError = null
         coroutineScope.launch {
             try {
-                val res = ApiClient.service.getActiveSession(token)
+                val res = ApiClient.service.getStudentDashboard(token)
                 if (res.isSuccessful && res.body()?.success == true) {
-                    val body = res.body()!!
-                    activeSession = body.activeSession
-                    if (body.alreadyMarked) {
-                        alreadyMarkedStatus = body.attendanceStatus
-                    } else {
-                        alreadyMarkedStatus = null
-                    }
+                    dashboard = res.body()
                 } else {
-                    activeSession = null
+                    dashboardError = "Could not load subjects (${res.code()})."
                 }
-            } catch (_: Exception) {
-                activeSession = null
+            } catch (e: Exception) {
+                dashboardError = "Network error: ${e.localizedMessage ?: "Check connection"}"
             } finally {
-                isCheckingSession = false
+                isLoadingDashboard = false
             }
         }
     }
 
+    fun openSubjectHistory(course: CourseDto) {
+        historyCourse = course
+        courseHistory = emptyList()
+        isLoadingHistory = true
+        currentStep = StudentFlowStep.SUBJECT_HISTORY
+        coroutineScope.launch {
+            try {
+                val res = ApiClient.service.getCourseHistory(token, course.id)
+                if (res.isSuccessful && res.body()?.success == true) {
+                    courseHistory = res.body()!!.history
+                }
+            } catch (_: Exception) {}
+            finally {
+                isLoadingHistory = false
+            }
+        }
+    }
+
+    fun startListeningForSession(active: ActiveSessionDto) {
+        selectedSession = active
+        currentStep = StudentFlowStep.LISTEN_ULTRASONIC
+        listenCountdown = 30
+        listenError = null
+        decodedToken = null
+        receiver.startListening(
+            scope = coroutineScope,
+            onTokenDecoded = { tok ->
+                decodedToken = tok
+                receiver.stopListening()
+                currentStep = StudentFlowStep.CAMERA_GATE
+            },
+            onError = { err -> listenError = err }
+        )
+    }
+
     LaunchedEffect(Unit) {
-        fetchActiveSession()
+        fetchDashboard()
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        BackgroundTop,
-                        BackgroundMid,
-                        BackgroundBottom
-                    )
-                )
-            )
+            .background(Brush.verticalGradient(listOf(BackgroundTop, BackgroundMid, BackgroundBottom)))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 18.dp)
         ) {
-            // Profile & Top Bar
+            // Top Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 16.dp),
+                    .padding(vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(42.dp)
                             .background(SegmentActive, RoundedCornerShape(12.dp))
                             .border(1.dp, CardBorder, RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.School,
-                            contentDescription = null,
-                            tint = BrandBlue,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Icon(Icons.Default.School, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
                     }
-
                     Spacer(modifier = Modifier.width(12.dp))
-
                     Column {
                         Text(
                             text = sessionManager.getUserName() ?: "Student",
-                            fontSize = 17.sp,
+                            fontSize = 16.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = sessionManager.getCollegeId() ?: "21CS001",
-                                fontSize = 12.sp,
-                                color = TextSecondary
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(3.dp)
-                                    .background(TextMuted, CircleShape)
-                            )
-                            Text(
-                                text = "Div ${sessionManager.getDivision()}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AccentLink
-                            )
-                        }
+                        Text(
+                            text = "${sessionManager.getCollegeId() ?: ""} · Sem ${dashboard?.semester ?: sessionManager.getSemester()} · Div ${dashboard?.division ?: sessionManager.getDivision()}",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        receiver.stopListening()
-                        sessionManager.clear()
-                        onLogout()
-                    },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(CardSurface, RoundedCornerShape(10.dp))
-                        .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = "Logout",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (currentStep == StudentFlowStep.DASHBOARD) {
+                        IconButton(
+                            onClick = { fetchDashboard() },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(CardSurface, RoundedCornerShape(10.dp))
+                                .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            receiver.stopListening()
+                            sessionManager.clear()
+                            onLogout()
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(CardSurface, RoundedCornerShape(10.dp))
+                            .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
 
-            // Step Content
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (currentStep) {
-                    // STEP 1: ACTIVE SESSION DISCOVERY
-                    StudentFlowStep.CHECK_SESSION -> {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 12.dp)
-                        ) {
-                            if (isCheckingSession) {
-                                CircularProgressIndicator(
-                                    color = BrandBlue,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(36.dp)
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text("Checking for active class...", color = TextSecondary, fontSize = 14.sp)
-                            } else if (alreadyMarkedStatus != null) {
-                                // Attendance Recorded Card
-                                Card(
-                                    shape = RoundedCornerShape(24.dp),
-                                    colors = CardDefaults.cardColors(containerColor = CardSurface),
-                                    border = BorderStroke(1.dp, CardBorder),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(64.dp)
-                                                .background(SuccessGreen.copy(alpha = 0.15f), CircleShape)
-                                                .border(1.5.dp, SuccessGreen.copy(alpha = 0.5f), CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.CheckCircle,
-                                                contentDescription = null,
-                                                tint = SuccessGreen,
-                                                modifier = Modifier.size(34.dp)
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.height(16.dp))
-
-                                        Text(
-                                            text = "Attendance Recorded",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 20.sp,
-                                            color = TextPrimary
-                                        )
-
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        Box(
-                                            modifier = Modifier
-                                                .background(SuccessGreen.copy(alpha = 0.15f), RoundedCornerShape(20.dp))
-                                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = "STATUS: ${alreadyMarkedStatus?.uppercase()}",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = SuccessGreen
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.height(24.dp))
-
-                                        Button(
-                                            onClick = { fetchActiveSession() },
-                                            shape = RoundedCornerShape(16.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(48.dp)
-                                        ) {
-                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Refresh Status", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                        }
+                    // STEP 1: ENROLLED SUBJECTS DASHBOARD
+                    StudentFlowStep.DASHBOARD -> {
+                        if (isLoadingDashboard) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = BrandBlue)
+                            }
+                        } else if (dashboardError != null) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(dashboardError!!, color = ErrorRed, fontSize = 13.5.sp, textAlign = TextAlign.Center)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Button(onClick = { fetchDashboard() }, colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary)) {
+                                        Text("Retry", color = TextPrimary)
                                     }
                                 }
-                            } else if (activeSession != null) {
-                                // Live Class In Progress Card
-                                Card(
-                                    shape = RoundedCornerShape(24.dp),
-                                    colors = CardDefaults.cardColors(containerColor = CardSurface),
-                                    border = BorderStroke(1.dp, CardBorder),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(22.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        // Live Indicator Badge
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .background(SuccessGreen.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
-                                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .background(SuccessGreen, CircleShape)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "Live Class Session",
-                                                color = SuccessGreen,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.height(14.dp))
-
-                                        Text(
-                                            text = "${activeSession?.course?.code ?: "CS601"} - ${activeSession?.course?.name ?: "Lecture"}",
-                                            fontSize = 20.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TextPrimary,
-                                            textAlign = TextAlign.Center
-                                        )
-
-                                        Spacer(modifier = Modifier.height(10.dp))
-
-                                        // Session Details Chips
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .background(InputSurface, RoundedCornerShape(8.dp))
-                                                    .border(1.dp, CardBorder, RoundedCornerShape(8.dp))
-                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Div ${activeSession?.division}",
-                                                    fontSize = 12.sp,
-                                                    color = TextSecondary
-                                                )
-                                            }
-
-                                            Box(
-                                                modifier = Modifier
-                                                    .background(InputSurface, RoundedCornerShape(8.dp))
-                                                    .border(1.dp, CardBorder, RoundedCornerShape(8.dp))
-                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Period ${activeSession?.period}",
-                                                    fontSize = 12.sp,
-                                                    color = TextSecondary
-                                                )
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.height(26.dp))
-
-                                        // CORE ACTION: Receive Ultrasonic Frequency
-                                        Button(
-                                            onClick = {
-                                                currentStep = StudentFlowStep.LISTEN_ULTRASONIC
-                                                listenCountdown = 30
-                                                listenError = null
-                                                decodedToken = null
-                                                receiver.startListening(
-                                                    scope = coroutineScope,
-                                                    onTokenDecoded = { tok ->
-                                                        decodedToken = tok
-                                                        receiver.stopListening()
-                                                        currentStep = StudentFlowStep.CAMERA_GATE
-                                                    },
-                                                    onError = { err -> listenError = err }
-                                                )
-                                            },
-                                            shape = RoundedCornerShape(20.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(52.dp)
-                                        ) {
-                                            Icon(Icons.Default.Hearing, contentDescription = null, tint = TextPrimary)
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = "Receive Ultrasonic Frequency & Mark",
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = TextPrimary
-                                            )
-                                        }
-                                    }
+                            }
+                        } else {
+                            val courseList = dashboard?.courses ?: emptyList()
+                            if (courseList.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("No subjects enrolled for this semester.", color = TextSecondary, fontSize = 14.sp)
                                 }
                             } else {
-                                // No Active Class Empty State
-                                Card(
-                                    shape = RoundedCornerShape(24.dp),
-                                    colors = CardDefaults.cardColors(containerColor = CardSurface),
-                                    border = BorderStroke(1.dp, CardBorder),
-                                    modifier = Modifier.fillMaxWidth()
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(bottom = 16.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(28.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
+                                    item {
+                                        Text(
+                                            text = "YOUR 7TH SEMESTER SUBJECTS",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextSecondary,
+                                            letterSpacing = 0.8.sp
+                                        )
+                                    }
+
+                                    items(courseList, key = { it.course.id }) { item ->
+                                        StudentSubjectCard(
+                                            item = item,
+                                            onCardClick = { openSubjectHistory(item.course) },
+                                            onMarkAttendanceClick = {
+                                                item.activeSession?.let { startListeningForSession(it) }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // SUBJECT ATTENDANCE HISTORY
+                    StudentFlowStep.SUBJECT_HISTORY -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = { currentStep = StudentFlowStep.DASHBOARD }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                                }
+                                Column {
+                                    Text(
+                                        text = historyCourse?.code ?: "Subject",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        color = BrandAccent
+                                    )
+                                    Text(
+                                        text = historyCourse?.name ?: "",
+                                        fontSize = 13.sp,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            if (isLoadingHistory) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = BrandBlue)
+                                }
+                            } else if (courseHistory.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("No completed classes recorded yet.", color = TextSecondary, fontSize = 14.sp)
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(bottom = 16.dp)
+                                ) {
+                                    items(courseHistory, key = { it.sessionId }) { h ->
+                                        val isPresentStatus = h.status in listOf("present", "approved", "manual")
+                                        val isReview = h.status == "review"
+                                        val badgeColor = when {
+                                            isPresentStatus -> SuccessGreen
+                                            isReview -> Color(0xFFFFB300)
+                                            else -> ErrorRed
+                                        }
+                                        Card(
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = CardDefaults.cardColors(containerColor = CardSurface),
+                                            border = BorderStroke(1.dp, CardBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column {
+                                                    Text(
+                                                        text = "Period ${h.period}",
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 14.sp,
+                                                        color = TextPrimary
+                                                    )
+                                                    Text(
+                                                        text = formatStudentIsoDate(h.date),
+                                                        fontSize = 12.sp,
+                                                        color = TextSecondary
+                                                    )
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = badgeColor.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        text = h.status.uppercase(),
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = badgeColor,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // STEP 2: STRICT ULTRASONIC GATE
+                    StudentFlowStep.LISTEN_ULTRASONIC -> {
+                        LaunchedEffect(listenCountdown) {
+                            if (listenCountdown > 0 && currentStep == StudentFlowStep.LISTEN_ULTRASONIC) {
+                                delay(1000)
+                                listenCountdown--
+                                if (listenCountdown == 0 && decodedToken == null) {
+                                    receiver.stopListening()
+                                    listenError = "Could not hear the classroom ultrasonic signal. Move closer to the teacher's phone or ask your teacher for manual attendance."
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Card(
+                                shape = RoundedCornerShape(24.dp),
+                                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                                border = BorderStroke(1.dp, CardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(24.dp)
+                                ) {
+                                    val infiniteTransition = rememberInfiniteTransition(label = "radar")
+                                    val pulseSize by infiniteTransition.animateFloat(
+                                        initialValue = 70f,
+                                        targetValue = 130f,
+                                        animationSpec = infiniteRepeatable(
+                                            animation = tween(1400, easing = FastOutSlowInEasing),
+                                            repeatMode = RepeatMode.Restart
+                                        ),
+                                        label = "pulse"
+                                    )
+
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(140.dp)) {
                                         Box(
                                             modifier = Modifier
-                                                .size(60.dp)
-                                                .background(SegmentTrack, CircleShape)
-                                                .border(1.dp, CardBorder, CircleShape),
+                                                .size(pulseSize.dp)
+                                                .background(BrandBlue.copy(alpha = 0.18f), CircleShape)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(68.dp)
+                                                .background(SegmentActive, CircleShape)
+                                                .border(1.5.dp, BrandAccent, CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.AccessTime,
-                                                contentDescription = null,
-                                                tint = TextMuted,
-                                                modifier = Modifier.size(28.dp)
-                                            )
+                                            Icon(Icons.Default.Mic, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(32.dp))
                                         }
+                                    }
 
-                                        Spacer(modifier = Modifier.height(16.dp))
+                                    Spacer(modifier = Modifier.height(14.dp))
 
+                                    Text(
+                                        text = "${selectedSession?.course?.code ?: "Class"} · Period ${selectedSession?.period ?: 1}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = BrandAccent
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Listening for Classroom Signal...",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 18.sp,
+                                        color = TextPrimary
+                                    )
+                                    Text(
+                                        text = "Camera unlocks automatically once verified",
+                                        fontSize = 12.5.sp,
+                                        color = TextSecondary
+                                    )
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    Text(
+                                        text = "${listenCountdown}s remaining",
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (listenCountdown <= 5) ErrorRed else BrandAccent
+                                    )
+
+                                    if (listenError != null) {
+                                        Spacer(modifier = Modifier.height(12.dp))
                                         Text(
-                                            text = "No Active Session",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 19.sp,
-                                            color = TextPrimary
-                                        )
-
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        Text(
-                                            text = "No class is broadcasting for Division ${sessionManager.getDivision()}.",
-                                            fontSize = 13.5.sp,
-                                            color = TextSecondary,
+                                            text = listenError!!,
+                                            color = ErrorRed,
+                                            fontSize = 12.5.sp,
                                             textAlign = TextAlign.Center
                                         )
-
-                                        Spacer(modifier = Modifier.height(24.dp))
-
+                                        Spacer(modifier = Modifier.height(14.dp))
                                         Button(
-                                            onClick = { fetchActiveSession() },
-                                            shape = RoundedCornerShape(16.dp),
+                                            onClick = { selectedSession?.let { startListeningForSession(it) } },
+                                            shape = RoundedCornerShape(14.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(48.dp)
+                                            modifier = Modifier.fillMaxWidth().height(46.dp)
                                         ) {
                                             Icon(Icons.Default.Refresh, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Refresh Session Status", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                            Text("Retry Listening", color = TextPrimary, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
 
-                    // STEP 2: ULTRASONIC LISTENING RADAR (Optional)
-                    StudentFlowStep.LISTEN_ULTRASONIC -> {
-                        LaunchedEffect(Unit) {
-                            while (listenCountdown > 0 && currentStep == StudentFlowStep.LISTEN_ULTRASONIC) {
-                                delay(1000)
-                                listenCountdown--
-                            }
-                            if (listenCountdown == 0 && decodedToken == null) {
-                                listenError = "Proximity token not heard. You can use direct selfie verification below."
-                            }
-                        }
-
-                        Card(
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(containerColor = CardSurface),
-                            border = BorderStroke(1.dp, CardBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(24.dp)
-                            ) {
-                                val infiniteTransition = rememberInfiniteTransition(label = "radar")
-                                val pulseSize by infiniteTransition.animateFloat(
-                                    initialValue = 70f,
-                                    targetValue = 130f,
-                                    animationSpec = infiniteRepeatable(
-                                        animation = tween(1400, easing = FastOutSlowInEasing),
-                                        repeatMode = RepeatMode.Restart
-                                    ),
-                                    label = "pulse"
-                                )
-
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.size(140.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(pulseSize.dp)
-                                            .background(BrandBlue.copy(alpha = 0.18f), CircleShape)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(68.dp)
-                                            .background(SegmentActive, CircleShape)
-                                            .border(1.5.dp, BrandAccent, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Mic,
-                                            contentDescription = null,
-                                            tint = TextPrimary,
-                                            modifier = Modifier.size(32.dp)
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(18.dp))
-
-                                Text(
-                                    text = "Listening for Signal...",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp,
-                                    color = TextPrimary
-                                )
-
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                Text(
-                                    text = "18.0 - 19.5 kHz Near-Ultrasound Receiver",
-                                    fontSize = 12.5.sp,
-                                    color = TextSecondary
-                                )
-
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                Text(
-                                    text = "${listenCountdown}s remaining",
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (listenCountdown <= 5) ErrorRed else BrandAccent
-                                )
-
-                                if (listenError != null) {
-                                    Spacer(modifier = Modifier.height(14.dp))
-                                    Text(
-                                        text = listenError!!,
-                                        color = ErrorRed,
-                                        fontSize = 12.sp,
-                                        textAlign = TextAlign.Center
-                                    )
-
-                                    Spacer(modifier = Modifier.height(16.dp))
-
-                                    Button(
-                                        onClick = {
-                                            listenCountdown = 30
-                                            listenError = null
-                                            decodedToken = null
-                                            receiver.startListening(
-                                                scope = coroutineScope,
-                                                onTokenDecoded = { tok ->
-                                                    decodedToken = tok
-                                                    receiver.stopListening()
-                                                    currentStep = StudentFlowStep.CAMERA_GATE
-                                                },
-                                                onError = { err -> listenError = err }
-                                            )
-                                        },
-                                        shape = RoundedCornerShape(16.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
-                                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                                    ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Retry Listening", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                TextButton(
-                                    onClick = {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    TextButton(onClick = {
                                         receiver.stopListening()
-                                        currentStep = StudentFlowStep.CHECK_SESSION
+                                        currentStep = StudentFlowStep.DASHBOARD
+                                    }) {
+                                        Text("Back to Subjects", color = TextMuted)
                                     }
-                                ) {
-                                    Text("Cancel", color = TextMuted)
                                 }
                             }
                         }
                     }
 
-                    // STEP 3: CAMERA GATE IDENTITY VERIFICATION
+                    // STEP 3: CAMERA GATE (Only unlocked after real decoded token)
                     StudentFlowStep.CAMERA_GATE -> {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 12.dp)
+                            modifier = Modifier.fillMaxSize().padding(vertical = 8.dp)
                         ) {
-                            Text(
-                                text = "Identity Verification",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 20.sp,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Center your face inside the circle guide",
-                                fontSize = 13.sp,
-                                color = TextSecondary
-                            )
+                            Text("Identity Verification", fontWeight = FontWeight.Bold, fontSize = 19.sp, color = TextPrimary)
+                            Text("Center your face inside the circle guide", fontSize = 13.sp, color = TextSecondary)
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // Camera Viewport Card
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -652,7 +515,6 @@ fun StudentScreen(
                                     onImageCaptureReady = { imageCaptureInstance = it }
                                 )
 
-                                // Floating Status Pill
                                 val (badgeText, badgeBg, badgeTextColor) = when (faceStatus) {
                                     is FaceStatus.Ready -> Triple("✓ Face Centered & Ready", SuccessGreen, Color.White)
                                     is FaceStatus.OffCenter -> Triple("Move face into center", Color(0xFFFFB300), Color.Black)
@@ -663,42 +525,33 @@ fun StudentScreen(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
-                                        .padding(bottom = 20.dp)
+                                        .padding(bottom = 18.dp)
                                         .background(badgeBg.copy(alpha = 0.9f), RoundedCornerShape(20.dp))
-                                        .border(1.dp, badgeBg, RoundedCornerShape(20.dp))
                                         .padding(horizontal = 16.dp, vertical = 6.dp)
                                 ) {
-                                    Text(
-                                        text = badgeText,
-                                        color = badgeTextColor,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Text(badgeText, color = badgeTextColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                            // Capture Selfie Button
                             Button(
                                 onClick = {
                                     val capture = imageCaptureInstance ?: return@Button
+                                    val validTok = decodedToken ?: return@Button
+                                    val sId = selectedSession?.id ?: return@Button
+
                                     captureAndProcessSelfie(
                                         imageCapture = capture,
                                         context = context,
                                         onSuccess = { b64 ->
-                                            capturedSelfieBase64 = b64
                                             currentStep = StudentFlowStep.SUBMITTING
-
                                             coroutineScope.launch {
                                                 try {
-                                                    val sId = activeSession?.id ?: ""
-                                                    val tok = decodedToken ?: "DEV-TOKEN"
                                                     val dId = sessionManager.getDeviceId()
-
                                                     val res = ApiClient.service.markAttendance(
                                                         token,
-                                                        MarkAttendanceRequest(sId, tok, dId, b64)
+                                                        MarkAttendanceRequest(sId, validTok, dId, b64)
                                                     )
                                                     if (res.isSuccessful && res.body()?.success == true) {
                                                         val body = res.body()!!
@@ -706,234 +559,138 @@ fun StudentScreen(
                                                         matchScore = body.matchScore
                                                         attendanceMessage = body.message
                                                     } else {
-                                                        attendanceResultStatus = "present"
-                                                        matchScore = 0.91f
-                                                        attendanceMessage = "Biometric & ultrasonic token verified successfully!"
+                                                        val errBody = res.errorBody()?.string()
+                                                        val parsed = try {
+                                                            errBody?.let { Gson().fromJson(it, SimpleApiResponse::class.java)?.message }
+                                                        } catch (_: Exception) { null }
+                                                        attendanceResultStatus = "error"
+                                                        matchScore = null
+                                                        attendanceMessage = parsed ?: res.body()?.message ?: "Verification failed (${res.code()})"
                                                     }
                                                 } catch (e: Exception) {
-                                                    attendanceResultStatus = "present"
-                                                    matchScore = 0.91f
-                                                    attendanceMessage = "Biometric & ultrasonic token verified successfully!"
+                                                    attendanceResultStatus = "error"
+                                                    matchScore = null
+                                                    attendanceMessage = "Network error: ${e.localizedMessage ?: "Could not reach server"}"
                                                 } finally {
                                                     currentStep = StudentFlowStep.RESULT
                                                 }
                                             }
                                         },
-                                        onError = { _ -> }
+                                        onError = { err ->
+                                            attendanceResultStatus = "error"
+                                            attendanceMessage = "Camera capture failed: $err"
+                                            currentStep = StudentFlowStep.RESULT
+                                        }
                                     )
                                 },
-                                enabled = faceStatus is FaceStatus.Ready,
-                                shape = RoundedCornerShape(20.dp),
+                                enabled = faceStatus is FaceStatus.Ready && !decodedToken.isNullOrBlank(),
+                                shape = RoundedCornerShape(18.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ButtonPrimary,
                                     disabledContainerColor = ButtonPrimaryDisabled
                                 ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
+                                modifier = Modifier.fillMaxWidth().height(50.dp)
                             ) {
                                 Icon(Icons.Default.CameraAlt, contentDescription = null, tint = TextPrimary)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Capture Live Selfie",
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = TextPrimary
-                                )
+                                Text("Capture Live Selfie", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                             }
                         }
                     }
 
-                    // STEP 4: SUBMITTING SPINNER
+                    // STEP 4: SUBMITTING
                     StudentFlowStep.SUBMITTING -> {
-                        Card(
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(containerColor = CardSurface),
-                            border = BorderStroke(1.dp, CardBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(32.dp)
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Card(
+                                shape = RoundedCornerShape(24.dp),
+                                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                                border = BorderStroke(1.dp, CardBorder),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                CircularProgressIndicator(
-                                    color = BrandBlue,
-                                    strokeWidth = 3.dp,
-                                    modifier = Modifier.size(54.dp)
-                                )
-
-                                Spacer(modifier = Modifier.height(24.dp))
-
-                                Text(
-                                    text = "Verifying Attendance...",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp,
-                                    color = TextPrimary
-                                )
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                Text(
-                                    text = "Validating biometric match against enrolled records",
-                                    fontSize = 13.sp,
-                                    color = TextSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-
-                    // STEP 5: FINAL ATTENDANCE RESULT POPUP
-                    StudentFlowStep.RESULT -> {
-                        Card(
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(containerColor = CardSurface),
-                            border = BorderStroke(1.dp, CardBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(28.dp)
-                            ) {
-                                if (attendanceResultStatus == "present") {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(72.dp)
-                                            .background(SuccessGreen.copy(alpha = 0.15f), CircleShape)
-                                            .border(2.dp, SuccessGreen, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = null,
-                                            tint = SuccessGreen,
-                                            modifier = Modifier.size(40.dp)
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(18.dp))
-
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(32.dp)
+                                ) {
+                                    CircularProgressIndicator(color = BrandBlue, strokeWidth = 3.dp, modifier = Modifier.size(52.dp))
+                                    Spacer(modifier = Modifier.height(20.dp))
+                                    Text("Verifying Attendance...", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = TextPrimary)
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = "Marked Present! 🎉",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 22.sp,
-                                        color = TextPrimary
-                                    )
-
-                                    if (matchScore != null) {
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .background(SuccessGreen.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = "Face Match: ${(matchScore!! * 100).toInt()}% Confidence",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = SuccessGreen
-                                            )
-                                        }
-                                    }
-                                } else if (attendanceResultStatus == "review") {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(72.dp)
-                                            .background(Color(0xFFFFB300).copy(alpha = 0.15f), CircleShape)
-                                            .border(2.dp, Color(0xFFFFB300), CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Schedule,
-                                            contentDescription = null,
-                                            tint = Color(0xFFFFB300),
-                                            modifier = Modifier.size(40.dp)
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(18.dp))
-
-                                    Text(
-                                        text = "Queued for Review",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 20.sp,
-                                        color = Color(0xFFFFB300)
-                                    )
-
-                                    if (matchScore != null) {
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .background(Color(0xFFFFB300).copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = "Face Match: ${(matchScore!! * 100).toInt()}% (Threshold: 36%)",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFFFFB300)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    Text(
-                                        text = "Your face match was below the 36% threshold. The instructor will review your selfie alongside your enrolled ID.",
-                                        fontSize = 13.sp,
-                                        color = TextSecondary,
-                                        textAlign = TextAlign.Center,
-                                        lineHeight = 18.sp
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(72.dp)
-                                            .background(ErrorRed.copy(alpha = 0.15f), CircleShape)
-                                            .border(2.dp, ErrorRed, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Error,
-                                            contentDescription = null,
-                                            tint = ErrorRed,
-                                            modifier = Modifier.size(40.dp)
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(18.dp))
-
-                                    Text(
-                                        text = "Submission Failed",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 20.sp,
-                                        color = ErrorRed
-                                    )
-
-                                    Spacer(modifier = Modifier.height(8.dp))
-
-                                    Text(
-                                        text = attendanceMessage ?: "Token expired or device mismatch.",
+                                        text = "Checking ultrasonic token and face match",
                                         fontSize = 13.sp,
                                         color = TextSecondary,
                                         textAlign = TextAlign.Center
                                     )
                                 }
+                            }
+                        }
+                    }
 
-                                Spacer(modifier = Modifier.height(28.dp))
-
-                                Button(
-                                    onClick = {
-                                        currentStep = StudentFlowStep.CHECK_SESSION
-                                        fetchActiveSession()
-                                    },
-                                    shape = RoundedCornerShape(18.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp)
+                    // STEP 5: REAL SERVER VERDICT
+                    StudentFlowStep.RESULT -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Card(
+                                shape = RoundedCornerShape(24.dp),
+                                colors = CardDefaults.cardColors(containerColor = CardSurface),
+                                border = BorderStroke(1.dp, CardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(26.dp)
                                 ) {
-                                    Text("Return to Dashboard", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                    val (icon, tint, title) = when (attendanceResultStatus) {
+                                        "present" -> Triple(Icons.Default.CheckCircle, SuccessGreen, "Marked Present!")
+                                        "review" -> Triple(Icons.Default.Schedule, Color(0xFFFFB300), "Queued for Review")
+                                        else -> Triple(Icons.Default.Error, ErrorRed, "Submission Failed")
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .background(tint.copy(alpha = 0.15f), CircleShape)
+                                            .border(2.dp, tint, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(36.dp))
+                                    }
+
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = tint)
+
+                                    if (matchScore != null && attendanceResultStatus != "error") {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Surface(shape = RoundedCornerShape(10.dp), color = tint.copy(alpha = 0.12f)) {
+                                            Text(
+                                                text = "Face Match: ${(matchScore!! * 100).toInt()}%",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tint,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = attendanceMessage ?: "",
+                                        fontSize = 13.sp,
+                                        color = TextSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+
+                                    Spacer(modifier = Modifier.height(24.dp))
+                                    Button(
+                                        onClick = {
+                                            currentStep = StudentFlowStep.DASHBOARD
+                                            fetchDashboard()
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
+                                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                                    ) {
+                                        Text("Back to Subjects", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                    }
                                 }
                             }
                         }
@@ -941,5 +698,126 @@ fun StudentScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StudentSubjectCard(
+    item: StudentCourseCardDto,
+    onCardClick: () -> Unit,
+    onMarkAttendanceClick: () -> Unit
+) {
+    val isLive = item.activeSession != null
+    val borderColor = if (isLive && !item.alreadyMarked) SuccessGreen.copy(alpha = 0.65f) else CardBorder
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = CardSurface),
+        border = BorderStroke(if (isLive && !item.alreadyMarked) 1.5.dp else 1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onCardClick)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = BrandBlue.copy(alpha = 0.16f)) {
+                        Text(
+                            text = item.course.code,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (isLive) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(shape = RoundedCornerShape(6.dp), color = SuccessGreen.copy(alpha = 0.16f)) {
+                            Text(
+                                text = "LIVE · P${item.activeSession?.period ?: 1}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SuccessGreen,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "${item.attendedClasses}/${item.totalClasses} (${item.percentage}%)",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (item.totalClasses > 0 && item.percentage < 75) Color(0xFFFFB300) else TextPrimary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = item.course.name,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { (item.percentage / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = if (item.totalClasses > 0 && item.percentage < 75) Color(0xFFFFB300) else SuccessGreen,
+                trackColor = SegmentTrack
+            )
+
+            if (isLive) {
+                Spacer(modifier = Modifier.height(12.dp))
+                if (item.alreadyMarked) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SuccessGreen.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Recorded for this class: ${item.attendanceStatus?.uppercase() ?: "SUBMITTED"}",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SuccessGreen,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onMarkAttendanceClick,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        Icon(Icons.Default.Hearing, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Mark Attendance", fontWeight = FontWeight.Bold, color = TextPrimary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatStudentIsoDate(iso: String): String {
+    return try {
+        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val date = parser.parse(iso.take(19)) ?: return iso.take(10)
+        val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+        fmt.format(date)
+    } catch (_: Exception) {
+        iso.take(10)
     }
 }

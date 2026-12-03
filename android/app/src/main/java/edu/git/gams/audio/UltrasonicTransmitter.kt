@@ -14,6 +14,8 @@ class UltrasonicTransmitter {
     private var transmitJob: Job? = null
     private var currentToken: String = ""
 
+    fun isActive(): Boolean = isTransmitting
+
     fun updateToken(token: String) {
         this.currentToken = token.trim().uppercase()
     }

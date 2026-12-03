@@ -13,7 +13,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
-import edu.git.gams.data.api.ApiClient
 import edu.git.gams.data.storage.SessionManager
 import edu.git.gams.ui.screens.LoginScreen
 import edu.git.gams.ui.screens.StudentScreen
@@ -35,24 +34,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         sessionManager = SessionManager(this)
-
-        // Restore saved server URL if available (and sanitize if legacy local IPs on device)
-        val savedUrl = sessionManager.getSavedBaseUrl()
-        if (!savedUrl.isNullOrBlank()) {
-            if ((savedUrl.contains("10.0.2.2") && !ApiClient.isEmulator())
-                || savedUrl.contains("192.168.")
-                || savedUrl.contains("10.185.")) {
-                val correctUrl = ApiClient.getDefaultBaseUrl()
-                ApiClient.setBaseUrl(correctUrl)
-                sessionManager.saveBaseUrl(correctUrl)
-            } else {
-                ApiClient.setBaseUrl(savedUrl)
-            }
-        } else {
-            val defaultUrl = ApiClient.getDefaultBaseUrl()
-            ApiClient.setBaseUrl(defaultUrl)
-            sessionManager.saveBaseUrl(defaultUrl)
-        }
 
         // Request runtime permissions for Camera and Microphone
         checkAndRequestPermissions()

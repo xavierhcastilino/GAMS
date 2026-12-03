@@ -16,6 +16,7 @@ data class UserDto(
     val email: String,
     val role: String,
     val department: String,
+    val semester: Int = 7,
     val division: String,
     val boundDeviceId: String?,
     val hasFaceEnrolled: Boolean
@@ -33,8 +34,10 @@ data class CourseDto(
     @SerializedName("_id") val id: String,
     val code: String,
     val name: String,
-    val department: String,
-    val semester: Int
+    val department: String = "CSE",
+    val semester: Int = 7,
+    val divisions: List<String> = listOf("A"),
+    val enrolledCount: Int = 0
 )
 
 data class CoursesResponse(
@@ -42,22 +45,27 @@ data class CoursesResponse(
     val courses: List<CourseDto>
 )
 
-// Sessions
+// Teacher Sessions
 data class StartSessionRequest(
     val courseId: String,
     val division: String = "A",
     val period: Int = 1,
+    val durationSeconds: Int = 120,
     val windowSeconds: Int = 20
 )
 
 data class SessionInfoDto(
     val id: String,
-    val courseId: String?,
+    val course: CourseDto? = null,
+    val courseId: String? = null,
+    val semester: Int = 7,
     val division: String,
     val period: Int,
+    val durationSeconds: Int = 120,
     val startTime: String,
+    val endTime: String? = null,
     val status: String,
-    val windowSeconds: Int
+    val windowSeconds: Int = 20
 )
 
 data class StartSessionResponse(
@@ -70,8 +78,10 @@ data class StartSessionResponse(
 
 data class TeacherSessionDto(
     @SerializedName("_id") val id: String,
+    val semester: Int = 7,
     val division: String,
     val period: Int,
+    val durationSeconds: Int = 120,
     val status: String,
     val startTime: String?,
     val endTime: String?,
@@ -82,6 +92,26 @@ data class TeacherCurrentSessionResponse(
     val success: Boolean,
     val session: TeacherSessionDto?,
     val status: String?
+)
+
+data class TeacherHistoryItemDto(
+    val id: String,
+    val course: CourseDto?,
+    val semester: Int = 7,
+    val division: String,
+    val period: Int,
+    val status: String,
+    val startTime: String?,
+    val endTime: String?,
+    val presentCount: Int = 0,
+    val reviewCount: Int = 0,
+    val absentCount: Int = 0,
+    val totalCount: Int = 0
+)
+
+data class TeacherHistoryResponse(
+    val success: Boolean,
+    val sessions: List<TeacherHistoryItemDto> = emptyList()
 )
 
 data class LiveStatsDto(
@@ -103,6 +133,7 @@ data class StudentRosterItemDto(
 
 data class LiveSessionResponse(
     val success: Boolean,
+    val session: SessionInfoDto? = null,
     val currentToken: String?,
     val remainingSeconds: Int,
     val stats: LiveStatsDto,
@@ -111,6 +142,7 @@ data class LiveSessionResponse(
     val absentList: List<StudentRosterItemDto> = emptyList()
 )
 
+// Student Dashboard & Course History
 data class ActiveSessionDto(
     val id: String,
     val course: CourseDto?,
@@ -120,14 +152,39 @@ data class ActiveSessionDto(
     val windowSeconds: Int
 )
 
-data class ActiveSessionResponse(
-    val success: Boolean,
-    val activeSession: ActiveSessionDto?,
-    val alreadyMarked: Boolean,
-    val attendanceStatus: String?
+data class StudentCourseCardDto(
+    val course: CourseDto,
+    val totalClasses: Int = 0,
+    val attendedClasses: Int = 0,
+    val percentage: Int = 0,
+    val activeSession: ActiveSessionDto? = null,
+    val alreadyMarked: Boolean = false,
+    val attendanceStatus: String? = null
 )
 
-// Attendance
+data class StudentDashboardResponse(
+    val success: Boolean,
+    val semester: Int = 7,
+    val division: String = "A",
+    val courses: List<StudentCourseCardDto> = emptyList()
+)
+
+data class CourseHistoryItemDto(
+    val sessionId: String,
+    val period: Int,
+    val date: String,
+    val status: String,
+    val matchScore: Float = 0f,
+    val reviewReason: String? = null
+)
+
+data class CourseHistoryResponse(
+    val success: Boolean,
+    val course: CourseDto?,
+    val history: List<CourseHistoryItemDto> = emptyList()
+)
+
+// Attendance Marking & Review
 data class MarkAttendanceRequest(
     val sessionId: String,
     val token: String,
@@ -137,7 +194,7 @@ data class MarkAttendanceRequest(
 
 data class MarkAttendanceResponse(
     val success: Boolean,
-    val status: String?, // "present", "review", "already_marked"
+    val status: String?,
     val matchScore: Float?,
     val message: String?
 )
@@ -171,7 +228,8 @@ data class ReviewDecisionRequest(
 data class ManualAttendanceRequest(
     val sessionId: String,
     val collegeId: String,
-    val reason: String = "Manual entry"
+    val status: String = "manual", // "manual" or "absent"
+    val reason: String = "Teacher manual override"
 )
 
 data class SimpleApiResponse(

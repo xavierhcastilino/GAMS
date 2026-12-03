@@ -19,11 +19,22 @@ interface ApiService {
         @Header("Authorization") token: String
     ): Response<TeacherCurrentSessionResponse>
 
+    @GET("api/sessions/teacher/history")
+    suspend fun getTeacherHistory(
+        @Header("Authorization") token: String
+    ): Response<TeacherHistoryResponse>
+
     @POST("api/sessions/start")
     suspend fun startSession(
         @Header("Authorization") token: String,
         @Body request: StartSessionRequest
     ): Response<StartSessionResponse>
+
+    @POST("api/sessions/{id}/stop-broadcast")
+    suspend fun stopBroadcast(
+        @Header("Authorization") token: String,
+        @Path("id") sessionId: String
+    ): Response<SimpleApiResponse>
 
     @GET("api/sessions/{id}/live")
     suspend fun getLiveSession(
@@ -31,21 +42,22 @@ interface ApiService {
         @Path("id") sessionId: String
     ): Response<LiveSessionResponse>
 
-    @GET("api/sessions/active/current")
-    suspend fun getActiveSession(
-        @Header("Authorization") token: String
-    ): Response<ActiveSessionResponse>
-
     @POST("api/sessions/{id}/close")
     suspend fun closeSession(
         @Header("Authorization") token: String,
         @Path("id") sessionId: String
     ): Response<SimpleApiResponse>
 
-    @POST("api/sessions/demo/start")
-    suspend fun startDemoSession(
+    @GET("api/sessions/student/dashboard")
+    suspend fun getStudentDashboard(
         @Header("Authorization") token: String
-    ): Response<SimpleApiResponse>
+    ): Response<StudentDashboardResponse>
+
+    @GET("api/attendance/course/{courseId}/history")
+    suspend fun getCourseHistory(
+        @Header("Authorization") token: String,
+        @Path("courseId") courseId: String
+    ): Response<CourseHistoryResponse>
 
     @POST("api/attendance/mark")
     suspend fun markAttendance(

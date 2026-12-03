@@ -38,11 +38,6 @@ function verifyToken(sessionId, secretKey, submittedToken, windowSeconds = 20) {
   if (!submittedToken) return false;
   const cleanSubmitted = submittedToken.trim().toUpperCase();
 
-  // Allow DEV-TOKEN for local single-device development/testing
-  if (cleanSubmitted === 'DEV-TOKEN') {
-    return true;
-  }
-
   const now = Date.now();
   const windowMs = windowSeconds * 1000;
   const currentWindow = Math.floor(now / windowMs);

@@ -22,6 +22,11 @@ const courseSchema = new mongoose.Schema(
     semester: {
       type: Number,
       required: true,
+      default: 7,
+    },
+    divisions: {
+      type: [String],
+      default: ['A'],
     },
     teacherIds: [
       {

@@ -1,6 +1,7 @@
 require('dotenv').config({ path: __dirname + '/../../.env' });
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const dns = require('dns');
 
 try {
@@ -11,8 +12,8 @@ const User = require('../models/User');
 const Course = require('../models/Course');
 const Session = require('../models/Session');
 const Attendance = require('../models/Attendance');
+const AuditLog = require('../models/AuditLog');
 
-// Generates a mock normalized embedding vector of length dim
 function generateMockEmbedding(seedValue, dim = 128) {
   const vec = [];
   let sumSq = 0;
@@ -27,20 +28,20 @@ function generateMockEmbedding(seedValue, dim = 128) {
 
 async function seedDatabase() {
   try {
-    console.log('[Seed] Connecting to MongoDB at:', process.env.MONGO_URI);
+    console.log('[Seed] Connecting to MongoDB...');
     await mongoose.connect(process.env.MONGO_URI);
     console.log('[Seed] Connected.');
 
-    // Clear previous data
     await User.deleteMany({});
     await Course.deleteMany({});
     await Session.deleteMany({});
     await Attendance.deleteMany({});
+    await AuditLog.deleteMany({});
     console.log('[Seed] Previous collections cleared.');
 
     const defaultPasswordHash = await bcrypt.hash('password123', 10);
 
-    // 1. Create Admin
+    // 1. Admin
     const admin = await User.create({
       collegeId: 'ADMIN01',
       name: 'System Administrator',
@@ -48,9 +49,10 @@ async function seedDatabase() {
       passwordHash: defaultPasswordHash,
       role: 'admin',
       department: 'CSE',
+      semester: 7,
     });
 
-    // 2. Create Teacher
+    // 2. Teacher
     const teacher = await User.create({
       collegeId: 'T101',
       name: 'Prof. Ananya Sen',
@@ -58,64 +60,111 @@ async function seedDatabase() {
       passwordHash: defaultPasswordHash,
       role: 'teacher',
       department: 'CSE',
+      semester: 7,
     });
 
-    // 3. Create Students
-    const student1 = await User.create({
-      collegeId: '21CS001',
-      name: 'Rahul Verma',
-      email: 'rahul.21cs@git.edu',
-      passwordHash: defaultPasswordHash,
-      role: 'student',
-      department: 'CSE',
-      division: 'A',
-      faceEmbedding: generateMockEmbedding(1.234),
-      enrolledBy: admin._id,
-    });
+    // 3. 7th Semester Students (Division A)
+    const studentSpecs = [
+      { collegeId: '21CS001', name: 'Rahul Verma', email: 'rahul.21cs@git.edu', seed: 1.234 },
+      { collegeId: '21CS002', name: 'Priya Sharma', email: 'priya.21cs@git.edu', seed: 5.678 },
+      { collegeId: '21CS003', name: 'Amit Patel', email: 'amit.21cs@git.edu', seed: 9.101 },
+      { collegeId: '21CS004', name: 'Sneha Rao', email: 'sneha.21cs@git.edu', seed: 3.456 },
+    ];
 
-    const student2 = await User.create({
-      collegeId: '21CS002',
-      name: 'Priya Sharma',
-      email: 'priya.21cs@git.edu',
-      passwordHash: defaultPasswordHash,
-      role: 'student',
-      department: 'CSE',
-      division: 'A',
-      faceEmbedding: generateMockEmbedding(5.678),
-      enrolledBy: admin._id,
-    });
+    const students = [];
+    for (const s of studentSpecs) {
+      const created = await User.create({
+        collegeId: s.collegeId,
+        name: s.name,
+        email: s.email,
+        passwordHash: defaultPasswordHash,
+        role: 'student',
+        department: 'CSE',
+        semester: 7,
+        division: 'A',
+        boundDeviceId: null,
+        faceEmbedding: generateMockEmbedding(s.seed),
+        enrolledBy: admin._id,
+      });
+      students.push(created);
+    }
 
-    const student3 = await User.create({
-      collegeId: '21CS003',
-      name: 'Amit Patel',
-      email: 'amit.21cs@git.edu',
-      passwordHash: defaultPasswordHash,
-      role: 'student',
-      department: 'CSE',
-      division: 'A',
-      faceEmbedding: generateMockEmbedding(9.101),
-      enrolledBy: admin._id,
-    });
+    const [s1, s2, s3, s4] = students;
 
-    // 4. Create Sample Course
-    const course = await Course.create({
-      code: 'CS601',
-      name: 'Distributed Systems & Mobile Computing',
+    // 4. 7th Semester Courses with explicit student enrollment (including electives)
+    const cs701 = await Course.create({
+      code: 'CS701',
+      name: 'Cloud Computing & Distributed Systems',
       department: 'CSE',
-      semester: 6,
+      semester: 7,
+      divisions: ['A', 'B'],
       teacherIds: [teacher._id],
-      studentIds: [student1._id, student2._id, student3._id],
+      studentIds: [s1._id, s2._id, s3._id, s4._id],
     });
+
+    const cs702 = await Course.create({
+      code: 'CS702',
+      name: 'Machine Learning & Pattern Recognition',
+      department: 'CSE',
+      semester: 7,
+      divisions: ['A', 'B'],
+      teacherIds: [teacher._id],
+      studentIds: [s1._id, s2._id, s3._id, s4._id],
+    });
+
+    const cs703 = await Course.create({
+      code: 'CS703',
+      name: 'Cyber Security & Cryptography (Elective)',
+      department: 'CSE',
+      semester: 7,
+      divisions: ['A'],
+      teacherIds: [teacher._id],
+      studentIds: [s1._id, s3._id],
+    });
+
+    const cs704 = await Course.create({
+      code: 'CS704',
+      name: 'Internet of Things (Elective)',
+      department: 'CSE',
+      semester: 7,
+      divisions: ['A'],
+      teacherIds: [teacher._id],
+      studentIds: [s2._id, s4._id],
+    });
+
+    // 5. Seed one past closed session so History & Attendance % work immediately
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const pastSession = await Session.create({
+      courseId: cs701._id,
+      teacherId: teacher._id,
+      semester: 7,
+      division: 'A',
+      period: 1,
+      durationSeconds: 120,
+      startTime: yesterday,
+      endTime: new Date(yesterday.getTime() + 120000),
+      status: 'closed',
+      secretKeyEncrypted: crypto.randomBytes(32).toString('hex'),
+      windowSeconds: 20,
+    });
+
+    await Attendance.insertMany([
+      { sessionId: pastSession._id, studentId: s1._id, status: 'present', matchScore: 0.78, markedAt: yesterday },
+      { sessionId: pastSession._id, studentId: s2._id, status: 'present', matchScore: 0.81, markedAt: yesterday },
+      { sessionId: pastSession._id, studentId: s3._id, status: 'manual', matchScore: 1.0, reviewReason: 'Audio decode issue', reviewedBy: teacher._id, markedAt: yesterday },
+      { sessionId: pastSession._id, studentId: s4._id, status: 'absent', matchScore: 0.0, markedAt: yesterday },
+    ]);
 
     console.log('========================================================');
-    console.log('✅ SEED COMPLETED SUCCESSFULLY!');
-    console.log('Sample Accounts Created: (Password for all: password123)');
-    console.log('  👑 Admin:   ADMIN01   (admin@git.edu)');
-    console.log('  👨‍🏫 Teacher: T101      (Prof. Ananya Sen)');
-    console.log('  🎓 Student: 21CS001   (Rahul Verma, Div A)');
-    console.log('  🎓 Student: 21CS002   (Priya Sharma, Div A)');
-    console.log('  🎓 Student: 21CS003   (Amit Patel, Div A)');
-    console.log(`  📚 Course:  ${course.code} - ${course.name} (ID: ${course._id})`);
+    console.log('SEED COMPLETED: 7th Semester CSE');
+    console.log('Password for all accounts: password123');
+    console.log('  Teacher: T101 (Prof. Ananya Sen)');
+    console.log('  Students (Sem 7, Div A):');
+    console.log('    21CS001 (Rahul Verma)  -> CS701, CS702, CS703');
+    console.log('    21CS002 (Priya Sharma) -> CS701, CS702, CS704');
+    console.log('    21CS003 (Amit Patel)   -> CS701, CS702, CS703');
+    console.log('    21CS004 (Sneha Rao)    -> CS701, CS702, CS704');
+    console.log(`  Sample closed session created for ${cs701.code}`);
     console.log('========================================================');
 
     await mongoose.disconnect();

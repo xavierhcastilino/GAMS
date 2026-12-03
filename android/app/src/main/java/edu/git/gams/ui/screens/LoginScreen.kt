@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
@@ -30,9 +29,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
+import com.google.gson.Gson
 import edu.git.gams.data.api.ApiClient
 import edu.git.gams.data.model.LoginRequest
+import edu.git.gams.data.model.SimpleApiResponse
 import edu.git.gams.data.model.UserDto
 import edu.git.gams.data.storage.SessionManager
 import edu.git.gams.ui.theme.*
@@ -46,14 +46,12 @@ fun LoginScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var isTeacher by remember { mutableStateOf(false) }
-    var collegeId by remember { mutableStateOf("21CS001") }
-    var password by remember { mutableStateOf("password123") }
+    var collegeId by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showServerDialog by remember { mutableStateOf(false) }
-    var serverUrlInput by remember { mutableStateOf(ApiClient.getBaseUrl()) }
 
     Box(
         modifier = Modifier
@@ -181,7 +179,6 @@ fun LoginScreen(
                                 .clickable {
                                     if (!isTeacher) {
                                         isTeacher = true
-                                        collegeId = "T101"
                                     }
                                 },
                             verticalAlignment = Alignment.CenterVertically,
@@ -222,7 +219,6 @@ fun LoginScreen(
                                 .clickable {
                                     if (isTeacher) {
                                         isTeacher = false
-                                        collegeId = "21CS001"
                                     }
                                 },
                             verticalAlignment = Alignment.CenterVertically,
@@ -319,19 +315,6 @@ fun LoginScreen(
                             fontSize = 12.5.sp,
                             lineHeight = 16.sp
                         )
-                        if (errorMessage?.contains("Connection error", ignoreCase = true) == true) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Target: ${ApiClient.getBaseUrl()} (Tap to change)",
-                                color = AccentLink,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable {
-                                    serverUrlInput = ApiClient.getBaseUrl()
-                                    showServerDialog = true
-                                }
-                            )
-                        }
                     }
 
                     Spacer(modifier = Modifier.height(20.dp))
@@ -353,10 +336,14 @@ fun LoginScreen(
                                         sessionManager.saveAuth(body.token!!, body.user!!)
                                         onLoginSuccess(body.user)
                                     } else {
-                                        errorMessage = res.body()?.message ?: "Login failed. Code: ${res.code()}"
+                                        val errJson = res.errorBody()?.string()
+                                        val parsedMsg = try {
+                                            errJson?.let { Gson().fromJson(it, SimpleApiResponse::class.java)?.message }
+                                        } catch (_: Exception) { null }
+                                        errorMessage = parsedMsg ?: res.body()?.message ?: "Login failed (${res.code()})"
                                     }
                                 } catch (e: Exception) {
-                                    errorMessage = "Cannot connect to server (${ApiClient.getBaseUrl()}): ${e.message}"
+                                    errorMessage = "Unable to reach server: ${e.localizedMessage ?: "Check your connection"}"
                                 } finally {
                                     isLoading = false
                                 }
@@ -391,111 +378,6 @@ fun LoginScreen(
             }
 
             Spacer(modifier = Modifier.height(24.dp))
-
-            // Footer Link
-            Text(
-                text = if (isTeacher) "New here? Create a teacher account" else "New here? Create a student account",
-                color = AccentLink,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clickable {
-                        // Inform user or handle registration
-                    }
-                    .padding(vertical = 4.dp, horizontal = 8.dp)
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Device Binding identifier (subtle helper)
-            Text(
-                text = "Device Bound ID: ${sessionManager.getDeviceId().take(12)}...",
-                color = TextMuted.copy(alpha = 0.5f),
-                fontSize = 11.sp
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-        }
-
-        // Server Settings button (top-right, placed above Column with zIndex so it reliably receives clicks)
-        IconButton(
-            onClick = {
-                serverUrlInput = ApiClient.getBaseUrl()
-                showServerDialog = true
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .zIndex(10f)
-                .padding(top = 8.dp)
-                .size(48.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Server Settings",
-                tint = TextSecondary,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-
-        // Server URL Config Dialog (Kept accessible for backend configuration)
-        if (showServerDialog) {
-            AlertDialog(
-                onDismissRequest = { showServerDialog = false },
-                containerColor = CardSurface,
-                titleContentColor = TextPrimary,
-                textContentColor = TextSecondary,
-                title = { Text("Server Backend URL") },
-                text = {
-                    Column {
-                        Text(
-                            "Enter the IP address or host of your backend server:",
-                            fontSize = 13.sp,
-                            color = TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = serverUrlInput,
-                            onValueChange = { serverUrlInput = it },
-                            placeholder = { Text("https://gams-backend-keso.onrender.com/", color = TextMuted) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = InputSurface,
-                                unfocusedContainerColor = InputSurface,
-                                focusedBorderColor = InputBorderFocused,
-                                unfocusedBorderColor = InputBorder,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary
-                            )
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        TextButton(
-                            onClick = { serverUrlInput = "https://gams-backend-keso.onrender.com/" },
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text("Use Cloud Server (Render)", fontSize = 12.sp, color = AccentLink)
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            ApiClient.setBaseUrl(serverUrlInput)
-                            sessionManager.saveBaseUrl(serverUrlInput)
-                            showServerDialog = false
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary)
-                    ) {
-                        Text("Save", color = TextPrimary)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showServerDialog = false }) {
-                        Text("Cancel", color = TextMuted)
-                    }
-                }
-            )
         }
     }
 }

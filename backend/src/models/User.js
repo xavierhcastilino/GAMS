@@ -34,6 +34,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: 'CSE',
     },
+    semester: {
+      type: Number,
+      default: 7,
+    },
     division: {
       type: String,
       default: 'A',

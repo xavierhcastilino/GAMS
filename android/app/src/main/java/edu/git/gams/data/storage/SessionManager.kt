@@ -15,8 +15,8 @@ class SessionManager(context: Context) {
         private const val KEY_COLLEGE_ID = "college_id"
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_ROLE = "user_role"
+        private const val KEY_SEMESTER = "user_semester"
         private const val KEY_DIVISION = "user_division"
-        private const val KEY_BASE_URL = "custom_base_url"
     }
 
     /**
@@ -38,6 +38,7 @@ class SessionManager(context: Context) {
             .putString(KEY_COLLEGE_ID, user.collegeId)
             .putString(KEY_USER_NAME, user.name)
             .putString(KEY_ROLE, user.role)
+            .putInt(KEY_SEMESTER, user.semester)
             .putString(KEY_DIVISION, user.division)
             .apply()
     }
@@ -50,6 +51,8 @@ class SessionManager(context: Context) {
 
     fun getUserName(): String? = prefs.getString(KEY_USER_NAME, null)
 
+    fun getSemester(): Int = prefs.getInt(KEY_SEMESTER, 7)
+
     fun getDivision(): String = prefs.getString(KEY_DIVISION, "A") ?: "A"
 
     fun isLoggedIn(): Boolean = !getToken().isNullOrEmpty()
@@ -61,13 +64,8 @@ class SessionManager(context: Context) {
             .remove(KEY_COLLEGE_ID)
             .remove(KEY_USER_NAME)
             .remove(KEY_ROLE)
+            .remove(KEY_SEMESTER)
             .remove(KEY_DIVISION)
             .apply()
-    }
-
-    fun getSavedBaseUrl(): String? = prefs.getString(KEY_BASE_URL, null)
-
-    fun saveBaseUrl(url: String) {
-        prefs.edit().putString(KEY_BASE_URL, url).apply()
     }
 }

@@ -12,6 +12,11 @@ const sessionSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    semester: {
+      type: Number,
+      required: true,
+      default: 7,
+    },
     division: {
       type: String,
       required: true,
@@ -21,6 +26,10 @@ const sessionSchema = new mongoose.Schema(
       type: Number,
       required: true,
       default: 1,
+    },
+    durationSeconds: {
+      type: Number,
+      default: 120,
     },
     startTime: {
       type: Date,
@@ -32,7 +41,7 @@ const sessionSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['active', 'closed'],
+      enum: ['active', 'reviewing', 'closed'],
       default: 'active',
     },
     // Secret key for HMAC rotating token calculation

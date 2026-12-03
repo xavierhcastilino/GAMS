@@ -34,10 +34,10 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid credentials.' });
     }
 
-    // Check device binding for students (FR-2)
+    // Enforce single device binding for students (FR-2)
     if (user.role === 'student' && deviceId) {
-      if (!user.boundDeviceId || user.boundDeviceId !== deviceId) {
-        console.log(`[Auth] Binding/updating device for ${user.collegeId}: ${deviceId}`);
+      if (!user.boundDeviceId) {
+        console.log(`[Auth] Binding device for ${user.collegeId}: ${deviceId}`);
         user.boundDeviceId = deviceId;
         await user.save();
         await AuditLog.create({
@@ -45,6 +45,12 @@ router.post('/login', async (req, res) => {
           action: 'DEVICE_BOUND',
           targetId: deviceId,
           details: { collegeId: user.collegeId },
+        });
+      } else if (user.boundDeviceId !== deviceId) {
+        return res.status(403).json({
+          success: false,
+          code: 'DEVICE_MISMATCH',
+          message: 'This account is bound to another device. Ask your admin to reset device binding.',
         });
       }
     }
@@ -65,6 +71,7 @@ router.post('/login', async (req, res) => {
         email: user.email,
         role: user.role,
         department: user.department,
+        semester: user.semester || 7,
         division: user.division,
         boundDeviceId: user.boundDeviceId,
         hasFaceEnrolled: user.faceEmbedding && user.faceEmbedding.length > 0,
@@ -119,6 +126,7 @@ router.get('/me', authenticate, async (req, res) => {
       email: req.user.email,
       role: req.user.role,
       department: req.user.department,
+      semester: req.user.semester || 7,
       division: req.user.division,
       boundDeviceId: req.user.boundDeviceId,
       hasFaceEnrolled: req.user.faceEmbedding && req.user.faceEmbedding.length > 0,
