@@ -74,8 +74,18 @@ fun LoginScreen(
                 )
                 if (res.isSuccessful && res.body()?.success == true) {
                     val body = res.body()!!
-                    sessionManager.saveAuth(body.token!!, body.user!!)
-                    onLoginSuccess(body.user)
+                    val user = body.user!!
+                    val expectedRole = if (isTeacher) "teacher" else "student"
+                    if (user.role != expectedRole) {
+                        errorMessage = when (user.role) {
+                            "teacher" -> "This is a Teacher account. Switch to the Teacher tab."
+                            "student" -> "This is a Student account. Switch to the Student tab."
+                            else -> "Admin accounts are not supported in the mobile app."
+                        }
+                    } else {
+                        sessionManager.saveAuth(body.token!!, user)
+                        onLoginSuccess(user)
+                    }
                 } else {
                     val errJson = res.errorBody()?.string()
                     val parsedMsg = try {

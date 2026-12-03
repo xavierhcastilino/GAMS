@@ -9,13 +9,11 @@ import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -29,10 +27,16 @@ fun CameraXPreview(
     onFaceStatusChanged: (FaceStatus) -> Unit,
     onImageCaptureReady: (ImageCapture) -> Unit
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val faceDetector = remember { FaceDetectorHelper(onFaceStatusChanged) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            faceDetector.close()
+            cameraExecutor.shutdown()
+        }
+    }
 
     AndroidView(
         modifier = modifier,
@@ -58,7 +62,7 @@ fun CameraXPreview(
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                     .also {
-                        it.setAnalyzer(cameraExecutor, FaceDetectorHelper(onFaceStatusChanged))
+                        it.setAnalyzer(cameraExecutor, faceDetector)
                     }
 
                 val cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
@@ -84,9 +88,9 @@ fun CameraXPreview(
     // Visual face guide overlay circle
     Canvas(modifier = modifier) {
         val strokeColor = when (faceStatus) {
-            is FaceStatus.Ready -> Color(0xFF00E676)   // Green when aligned
-            is FaceStatus.OffCenter -> Color(0xFFFFD600) // Yellow when off-center
-            else -> Color(0xFF9E9E9E)                   // Gray when no face
+            is FaceStatus.Ready -> Color(0xFF00E676)
+            is FaceStatus.OffCenter -> Color(0xFFFFD600)
+            else -> Color(0xFF9E9E9E)
         }
 
         val radius = size.minDimension * 0.38f
@@ -100,7 +104,7 @@ fun CameraXPreview(
 }
 
 /**
- * Captures selfie, downscales to ~640px, and returns clean base64 string (FR-7).
+ * Captures selfie, rotates/mirrors, downscales to max 640px off the main thread, and returns base64.
  */
 fun captureAndProcessSelfie(
     imageCapture: ImageCapture,
@@ -108,43 +112,62 @@ fun captureAndProcessSelfie(
     onSuccess: (String) -> Unit,
     onError: (String) -> Unit
 ) {
+    val mainExecutor = ContextCompat.getMainExecutor(context)
     imageCapture.takePicture(
-        ContextCompat.getMainExecutor(context),
+        mainExecutor,
         object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(imageProxy: ImageProxy) {
-                try {
-                    val buffer = imageProxy.planes[0].buffer
-                    val bytes = ByteArray(buffer.remaining())
-                    buffer.get(bytes)
+                val rotation = imageProxy.imageInfo.rotationDegrees
+                val buffer = imageProxy.planes[0].buffer
+                val bytes = ByteArray(buffer.remaining())
+                buffer.get(bytes)
+                imageProxy.close()
 
-                    val rotation = imageProxy.imageInfo.rotationDegrees
-                    val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                Thread {
+                    var rawBitmap: Bitmap? = null
+                    var rotatedBitmap: Bitmap? = null
+                    var resizedBitmap: Bitmap? = null
+                    try {
+                        rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            ?: throw IllegalStateException("Failed to decode captured image")
 
-                    // Rotate and mirror for front camera
-                    val matrix = Matrix().apply {
-                        postRotate(rotation.toFloat())
-                        postScale(-1f, 1f) // Mirror horizontal
+                        val matrix = Matrix().apply {
+                            postRotate(rotation.toFloat())
+                            postScale(-1f, 1f)
+                        }
+                        rotatedBitmap = Bitmap.createBitmap(
+                            rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true
+                        )
+                        if (rotatedBitmap !== rawBitmap) {
+                            rawBitmap.recycle()
+                            rawBitmap = null
+                        }
+
+                        val maxDim = 640
+                        val scale = (maxDim.toFloat() / rotatedBitmap.width.coerceAtLeast(rotatedBitmap.height)).coerceAtMost(1f)
+                        val targetWidth = (rotatedBitmap.width * scale).toInt().coerceAtLeast(1)
+                        val targetHeight = (rotatedBitmap.height * scale).toInt().coerceAtLeast(1)
+
+                        resizedBitmap = Bitmap.createScaledBitmap(rotatedBitmap, targetWidth, targetHeight, true)
+                        if (resizedBitmap !== rotatedBitmap) {
+                            rotatedBitmap.recycle()
+                            rotatedBitmap = null
+                        }
+
+                        val outputStream = ByteArrayOutputStream()
+                        resizedBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
+                        resizedBitmap.recycle()
+                        resizedBitmap = null
+
+                        val base64 = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
+                        mainExecutor.execute { onSuccess(base64) }
+                    } catch (e: Exception) {
+                        rawBitmap?.recycle()
+                        rotatedBitmap?.recycle()
+                        resizedBitmap?.recycle()
+                        mainExecutor.execute { onError("Failed to process photo: ${e.message}") }
                     }
-                    val rotatedBitmap = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
-
-                    // Resize to max 640px dimension
-                    val maxDim = 640
-                    val scale = (maxDim.toFloat() / rotatedBitmap.width.coerceAtLeast(rotatedBitmap.height)).coerceAtMost(1f)
-                    val targetWidth = (rotatedBitmap.width * scale).toInt()
-                    val targetHeight = (rotatedBitmap.height * scale).toInt()
-
-                    val resizedBitmap = Bitmap.createScaledBitmap(rotatedBitmap, targetWidth, targetHeight, true)
-
-                    val outputStream = ByteArrayOutputStream()
-                    resizedBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
-                    val base64 = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
-
-                    imageProxy.close()
-                    onSuccess(base64)
-                } catch (e: Exception) {
-                    imageProxy.close()
-                    onError("Failed to process photo: ${e.message}")
-                }
+                }.start()
             }
 
             override fun onError(exception: ImageCaptureException) {

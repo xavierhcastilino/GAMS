@@ -11,7 +11,7 @@ object UltrasonicConfig {
     const val FREQ_STOP = 19500.0
 
     const val BIT_DURATION_MS = 25          // 1200 samples per bit
-    const val PREAMBLE_DURATION_MS = 50     // 2400 samples sync pulse
+    const val PREAMBLE_DURATION_MS = 60     // 2880 samples sync pulse
     const val STEP_MS = 5                   // 240 samples sliding step (5x oversampling)
     const val PAUSE_BETWEEN_BURSTS_MS = 400L
 }

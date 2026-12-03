@@ -4,13 +4,19 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
-const { authenticate } = require('../middleware/auth');
+const { authenticate, getJwtSecret, createRateLimiter } = require('../middleware/auth');
+
+const loginLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 25,
+  message: 'Too many login attempts. Please wait a few minutes and try again.',
+});
 
 /**
  * POST /api/auth/login
  * Login with college ID and password.
  */
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
   try {
     const { collegeId, password, deviceId } = req.body;
 
@@ -57,7 +63,7 @@ router.post('/login', async (req, res) => {
 
     const token = jwt.sign(
       { id: user._id, role: user.role, collegeId: user.collegeId },
-      process.env.JWT_SECRET || 'gams_secret',
+      getJwtSecret(),
       { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
     );
 

@@ -191,14 +191,24 @@ router.post('/start', authenticate, requireRole('teacher', 'admin'), async (req,
       return res.status(403).json({ success: false, message: 'You are not assigned to this subject.' });
     }
 
+    const secretKey = crypto.randomBytes(32).toString('hex');
+    const cleanDiv = division.toString().trim().toUpperCase() || 'A';
+    const allowedDivisions = Array.isArray(course.divisions) && course.divisions.length > 0
+      ? course.divisions.map((d) => d.toString().trim().toUpperCase())
+      : ['A'];
+    if (!allowedDivisions.includes(cleanDiv)) {
+      return res.status(400).json({
+        success: false,
+        message: `Division ${cleanDiv} is not configured for ${course.code} (allowed: ${allowedDivisions.join(', ')}).`,
+      });
+    }
+
     // Move any lingering active session of this teacher to reviewing so nothing stays orphaned
     await Session.updateMany(
       { teacherId: req.user._id, status: 'active' },
       { status: 'reviewing' }
     );
 
-    const secretKey = crypto.randomBytes(32).toString('hex');
-    const cleanDiv = division.toString().trim().toUpperCase() || 'A';
     const cleanPeriod = parseInt(period, 10) || 1;
     const cleanDuration = parseInt(durationSeconds, 10) || 120;
     const cleanWindow = parseInt(windowSeconds, 10) || 20;
@@ -276,9 +286,9 @@ router.post('/:id/stop-broadcast', authenticate, requireRole('teacher', 'admin')
 
 /**
  * GET /api/sessions/:id/live
- * Real-time stats, rotating token (while active), and enrolled student roster.
+ * Real-time stats, rotating token (while active), and enrolled student roster (Teacher/Admin only).
  */
-router.get('/:id/live', authenticate, async (req, res) => {
+router.get('/:id/live', authenticate, requireRole('teacher', 'admin'), async (req, res) => {
   try {
     const session = await Session.findById(req.params.id).populate(
       'courseId',
@@ -286,6 +296,9 @@ router.get('/:id/live', authenticate, async (req, res) => {
     );
     if (!session) {
       return res.status(404).json({ success: false, message: 'Session not found.' });
+    }
+    if (req.user.role !== 'admin' && session.teacherId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Forbidden: you do not own this session.' });
     }
 
     const tokenInfo =
@@ -461,6 +474,21 @@ router.post('/:id/close', authenticate, requireRole('teacher', 'admin'), async (
     const session = await Session.findById(req.params.id).populate('courseId', 'studentIds');
     if (!session) {
       return res.status(404).json({ success: false, message: 'Session not found.' });
+    }
+    if (req.user.role !== 'admin' && session.teacherId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Forbidden: you do not own this session.' });
+    }
+
+    const pendingReviews = await Attendance.countDocuments({
+      sessionId: session._id,
+      status: 'review',
+    });
+    if (pendingReviews > 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'REVIEWS_PENDING',
+        message: `Please approve or reject ${pendingReviews} pending selfie(s) in the Review Queue before finalizing.`,
+      });
     }
 
     session.status = 'closed';

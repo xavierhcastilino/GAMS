@@ -25,6 +25,8 @@ internal class FskStreamDecoder {
 
     private enum class State { SEARCHING, IN_PREAMBLE, ALIGN_BIT_0, DECODING }
     private var state = State.SEARCHING
+    private var preambleConfirmHits = 0
+    private var silentBitStreak = 0
     private var stepsUntilSample = 0
     private val decodedBits = mutableListOf<Int>()
 
@@ -54,22 +56,32 @@ internal class FskStreamDecoder {
         val e1 = goertzelEnergy(ringBuffer, windowSamples, UltrasonicConfig.FREQ_BIT_1)
         val eStop = goertzelEnergy(ringBuffer, windowSamples, UltrasonicConfig.FREQ_STOP)
 
-        val floor = max(400.0, eGuard * 2.5)
+        val floor = max(150.0, eGuard * 2.0)
 
         when (state) {
             State.SEARCHING -> {
                 if (ePreamble > floor && ePreamble > e0 * 2.0 && ePreamble > e1 * 2.0) {
-                    state = State.IN_PREAMBLE
+                    preambleConfirmHits++
+                    if (preambleConfirmHits >= 2) {
+                        state = State.IN_PREAMBLE
+                        preambleConfirmHits = 0
+                    }
+                } else {
+                    preambleConfirmHits = 0
                 }
             }
 
             State.IN_PREAMBLE -> {
-                // Falling edge detected when bit-0 energy overtakes preamble or preamble fades
-                if (e0 > ePreamble || e1 > ePreamble || ePreamble < floor * 0.5) {
+                val bitMax = max(e0, e1)
+                if ((e0 > ePreamble || e1 > ePreamble) && bitMax > floor * 0.5) {
+                    // Valid falling edge into Bit 0: wait 2 steps (~10ms) to center on Bit 0
                     decodedBits.clear()
-                    // Wait 2 steps (~10ms) so the 25ms window centers on Bit 0
+                    silentBitStreak = 0
                     stepsUntilSample = 2
                     state = State.ALIGN_BIT_0
+                } else if (ePreamble < floor * 0.4 && bitMax < floor * 0.4) {
+                    // False trigger or ended burst into silence -> abort immediately so next burst isn't missed
+                    reset()
                 }
             }
 
@@ -95,6 +107,16 @@ internal class FskStreamDecoder {
                         return null
                     }
 
+                    if (bitEnergyMax < floor * 0.25) {
+                        silentBitStreak++
+                        if (silentBitStreak >= 2) {
+                            reset()
+                            return null
+                        }
+                    } else {
+                        silentBitStreak = 0
+                    }
+
                     decodedBits.add(if (e1 > e0) 1 else 0)
                     if (decodedBits.size == 72) {
                         val token = parseBitsToToken(decodedBits)
@@ -113,6 +135,8 @@ internal class FskStreamDecoder {
 
     private fun reset() {
         state = State.SEARCHING
+        preambleConfirmHits = 0
+        silentBitStreak = 0
         decodedBits.clear()
         stepsUntilSample = 0
     }
@@ -164,6 +188,7 @@ internal class FskStreamDecoder {
 class UltrasonicReceiver {
 
     private var audioRecord: AudioRecord? = null
+    @Volatile
     private var isListening = false
     private var listenJob: Job? = null
 
@@ -181,7 +206,7 @@ class UltrasonicReceiver {
             AudioFormat.ENCODING_PCM_16BIT
         )
 
-        audioRecord = try {
+        val record = try {
             AudioRecord(
                 MediaRecorder.AudioSource.UNPROCESSED,
                 UltrasonicConfig.SAMPLE_RATE,
@@ -199,12 +224,14 @@ class UltrasonicReceiver {
             )
         }
 
-        if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            try { record.release() } catch (_: Exception) {}
             onError("Microphone could not be initialized.")
             return
         }
 
-        audioRecord?.startRecording()
+        audioRecord = record
+        record.startRecording()
         isListening = true
 
         val stepSamples = (UltrasonicConfig.SAMPLE_RATE * (UltrasonicConfig.STEP_MS / 1000.0)).toInt()
@@ -212,16 +239,25 @@ class UltrasonicReceiver {
         val decoder = FskStreamDecoder()
 
         listenJob = scope.launch(Dispatchers.Default) {
-            while (isActive && isListening) {
-                val read = audioRecord?.read(readBuffer, 0, stepSamples) ?: -1
-                if (read <= 0) continue
+            try {
+                while (isActive && isListening) {
+                    val read = record.read(readBuffer, 0, stepSamples)
+                    if (read <= 0) continue
 
-                val token = decoder.feed(readBuffer, read)
-                if (token != null) {
-                    withContext(Dispatchers.Main) {
-                        onTokenDecoded(token)
+                    val token = decoder.feed(readBuffer, read)
+                    if (token != null) {
+                        isListening = false
+                        withContext(Dispatchers.Main) {
+                            onTokenDecoded(token)
+                        }
+                        break
                     }
-                    break
+                }
+            } finally {
+                try { record.stop() } catch (_: Exception) {}
+                try { record.release() } catch (_: Exception) {}
+                if (audioRecord === record) {
+                    audioRecord = null
                 }
             }
         }
@@ -229,12 +265,10 @@ class UltrasonicReceiver {
 
     fun stopListening() {
         isListening = false
-        listenJob?.cancel()
-        listenJob = null
         try {
             audioRecord?.stop()
-            audioRecord?.release()
         } catch (_: Exception) {}
-        audioRecord = null
+        listenJob?.cancel()
+        listenJob = null
     }
 }

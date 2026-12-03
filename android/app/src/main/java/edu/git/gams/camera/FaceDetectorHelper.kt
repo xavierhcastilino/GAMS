@@ -21,6 +21,9 @@ class FaceDetectorHelper(
     private val onFaceStatusChanged: (FaceStatus) -> Unit
 ) : ImageAnalysis.Analyzer {
 
+    @Volatile
+    private var isClosed = false
+
     private val detector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -31,24 +34,37 @@ class FaceDetectorHelper(
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
         val mediaImage = imageProxy.image
-        if (mediaImage == null) {
+        if (mediaImage == null || isClosed) {
             imageProxy.close()
             return
         }
 
-        val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+        val rot = imageProxy.imageInfo.rotationDegrees
+        val image = InputImage.fromMediaImage(mediaImage, rot)
+        // ML Kit returns boundingBox in the upright rotated coordinate system
+        val uprightWidth = if (rot == 90 || rot == 270) image.height else image.width
+        val uprightHeight = if (rot == 90 || rot == 270) image.width else image.height
 
         detector.process(image)
             .addOnSuccessListener { faces ->
-                val status = evaluateFaces(faces, image.width, image.height)
-                onFaceStatusChanged(status)
+                if (!isClosed) {
+                    val status = evaluateFaces(faces, uprightWidth, uprightHeight)
+                    onFaceStatusChanged(status)
+                }
             }
             .addOnFailureListener {
-                onFaceStatusChanged(FaceStatus.NoFace)
+                if (!isClosed) onFaceStatusChanged(FaceStatus.NoFace)
             }
             .addOnCompleteListener {
                 imageProxy.close()
             }
+    }
+
+    fun close() {
+        isClosed = true
+        try {
+            detector.close()
+        } catch (_: Exception) {}
     }
 
     private fun evaluateFaces(faces: List<Face>, frameWidth: Int, frameHeight: Int): FaceStatus {
@@ -58,7 +74,6 @@ class FaceDetectorHelper(
         val face = faces[0]
         val box: Rect = face.boundingBox
 
-        // Check if face is centered in the inner 70% of the frame
         val centerX = box.centerX()
         val centerY = box.centerY()
 

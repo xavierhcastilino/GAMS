@@ -7,8 +7,14 @@ const Course = require('../models/Course');
 const Attendance = require('../models/Attendance');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
-const { authenticate, requireRole } = require('../middleware/auth');
+const { authenticate, requireRole, createRateLimiter } = require('../middleware/auth');
 const { verifyToken } = require('../utils/token');
+
+const markLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  message: 'Too many attendance attempts. Please wait a moment.',
+});
 
 // Multer memory storage for in-memory selfie processing (no disk persistence)
 const upload = multer({
@@ -27,7 +33,7 @@ const FACE_SERVICE_URL = rawFaceUrl;
  * POST /api/attendance/mark
  * Mark attendance with decoded ultrasonic token and live selfie (FR-8, FR-9).
  */
-router.post('/mark', authenticate, requireRole('student'), upload.single('selfie'), async (req, res) => {
+router.post('/mark', authenticate, requireRole('student'), markLimiter, upload.single('selfie'), async (req, res) => {
   try {
     const student = req.user;
     const { sessionId, token, deviceId, selfieBase64: bodySelfieBase64 } = req.body;
@@ -354,7 +360,7 @@ router.get('/course/:courseId/history', authenticate, requireRole('student'), as
     const sessions = await Session.find({
       courseId: course._id,
       division: student.division || 'A',
-      status: { $in: ['closed', 'reviewing'] },
+      status: { $in: ['active', 'closed', 'reviewing'] },
     })
       .sort({ startTime: -1 })
       .limit(50);
@@ -368,17 +374,20 @@ router.get('/course/:courseId/history', authenticate, requireRole('student'), as
     const recordMap = new Map();
     records.forEach((r) => recordMap.set(r.sessionId.toString(), r));
 
-    const history = sessions.map((s) => {
-      const rec = recordMap.get(s._id.toString());
-      return {
-        sessionId: s._id,
-        period: s.period,
-        date: s.startTime,
-        status: rec ? rec.status : 'absent',
-        matchScore: rec ? rec.matchScore : 0.0,
-        reviewReason: rec ? rec.reviewReason : null,
-      };
-    });
+    // Include active sessions only if the student already submitted a record for them
+    const history = sessions
+      .filter((s) => s.status !== 'active' || recordMap.has(s._id.toString()))
+      .map((s) => {
+        const rec = recordMap.get(s._id.toString());
+        return {
+          sessionId: s._id,
+          period: s.period,
+          date: s.startTime,
+          status: rec ? rec.status : (s.status === 'closed' ? 'absent' : 'pending'),
+          matchScore: rec ? rec.matchScore : 0.0,
+          reviewReason: rec ? rec.reviewReason : null,
+        };
+      });
 
     res.json({
       success: true,

@@ -1,16 +1,25 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const { authenticate, requireRole } = require('../middleware/auth');
 
+async function findUserByIdOrCollegeId(identifier) {
+  if (mongoose.Types.ObjectId.isValid(identifier)) {
+    const byId = await User.findById(identifier);
+    if (byId) return byId;
+  }
+  return User.findOne({ collegeId: identifier.toString().trim().toUpperCase() });
+}
+
 /**
  * POST /api/admin/devices/:userId/reset
- * Admin resets bound device for a student (FR-2).
+ * Admin resets bound device for a student (FR-2). Accepts MongoDB _id or collegeId.
  */
 router.post('/devices/:userId/reset', authenticate, requireRole('admin'), async (req, res) => {
   try {
-    const user = await User.findById(req.params.userId);
+    const user = await findUserByIdOrCollegeId(req.params.userId);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
@@ -35,12 +44,12 @@ router.post('/devices/:userId/reset', authenticate, requireRole('admin'), async 
 
 /**
  * POST /api/admin/users/:id/photo
- * Admin enrolls reference ID photo and face embedding (FR-3).
+ * Admin enrolls reference ID photo and face embedding (FR-3). Accepts MongoDB _id or collegeId.
  */
 router.post('/users/:id/photo', authenticate, requireRole('admin'), async (req, res) => {
   try {
     const { photoBase64, faceEmbedding } = req.body;
-    const user = await User.findById(req.params.id);
+    const user = await findUserByIdOrCollegeId(req.params.id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }

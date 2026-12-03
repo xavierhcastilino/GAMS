@@ -74,12 +74,14 @@ fun StudentScreen(
     var historyCourse by remember { mutableStateOf<CourseDto?>(null) }
     var courseHistory by remember { mutableStateOf<List<CourseHistoryItemDto>>(emptyList()) }
     var isLoadingHistory by remember { mutableStateOf(false) }
+    var historyError by remember { mutableStateOf<String?>(null) }
 
     // Audio Receiver State (no DEV-TOKEN bypass)
     val receiver = remember { UltrasonicReceiver() }
     var decodedToken by remember { mutableStateOf<String?>(null) }
     var listenCountdown by remember { mutableStateOf(30) }
     var listenError by remember { mutableStateOf<String?>(null) }
+    var listenAttemptId by remember { mutableStateOf(0) }
 
     // Camera Gate State
     var faceStatus by remember { mutableStateOf<FaceStatus>(FaceStatus.NoFace) }
@@ -121,6 +123,7 @@ fun StudentScreen(
     fun openSubjectHistory(course: CourseDto) {
         historyCourse = course
         courseHistory = emptyList()
+        historyError = null
         isLoadingHistory = true
         currentStep = StudentFlowStep.SUBJECT_HISTORY
         coroutineScope.launch {
@@ -128,9 +131,12 @@ fun StudentScreen(
                 val res = ApiClient.service.getCourseHistory(token, course.id)
                 if (res.isSuccessful && res.body()?.success == true) {
                     courseHistory = res.body()!!.history
+                } else {
+                    historyError = "Could not load history (${res.code()})."
                 }
-            } catch (_: Exception) {}
-            finally {
+            } catch (e: Exception) {
+                historyError = "Network error: ${e.localizedMessage ?: "Check connection"}"
+            } finally {
                 isLoadingHistory = false
             }
         }
@@ -142,6 +148,7 @@ fun StudentScreen(
         listenCountdown = 30
         listenError = null
         decodedToken = null
+        listenAttemptId++
         receiver.startListening(
             scope = coroutineScope,
             onTokenDecoded = { tok ->
@@ -316,7 +323,7 @@ fun StudentScreen(
                                 ) {
                                     item {
                                         Text(
-                                            text = "YOUR 7TH SEMESTER SUBJECTS",
+                                            text = "SEMESTER ${dashboard?.semester ?: sessionManager.getSemester()} SUBJECTS",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = TextSecondary,
@@ -370,6 +377,19 @@ fun StudentScreen(
                             if (isLoadingHistory) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator(color = BrandBlue)
+                                }
+                            } else if (historyError != null) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(historyError!!, color = ErrorRed, fontSize = 13.5.sp, textAlign = TextAlign.Center)
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Button(
+                                            onClick = { historyCourse?.let { openSubjectHistory(it) } },
+                                            colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary)
+                                        ) {
+                                            Text("Retry", color = TextPrimary)
+                                        }
+                                    }
                                 }
                             } else if (courseHistory.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -430,14 +450,16 @@ fun StudentScreen(
 
                     // STEP 2: STRICT ULTRASONIC GATE
                     StudentFlowStep.LISTEN_ULTRASONIC -> {
-                        LaunchedEffect(listenCountdown) {
-                            if (listenCountdown > 0 && currentStep == StudentFlowStep.LISTEN_ULTRASONIC) {
+                        LaunchedEffect(currentStep, listenAttemptId) {
+                            while (listenCountdown > 0 && currentStep == StudentFlowStep.LISTEN_ULTRASONIC && listenError == null) {
                                 delay(1000)
-                                listenCountdown--
-                                if (listenCountdown == 0 && decodedToken == null) {
-                                    receiver.stopListening()
-                                    listenError = "Could not hear the classroom ultrasonic signal. Move closer to the teacher's phone or ask your teacher for manual attendance."
+                                if (listenError == null) {
+                                    listenCountdown--
                                 }
+                            }
+                            if (listenCountdown == 0 && decodedToken == null && listenError == null) {
+                                receiver.stopListening()
+                                listenError = "Could not hear the classroom ultrasonic signal. Move closer to the teacher's phone or ask your teacher for manual attendance."
                             }
                         }
 

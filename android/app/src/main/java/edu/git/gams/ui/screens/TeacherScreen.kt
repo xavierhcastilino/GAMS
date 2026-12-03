@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.gson.Gson
 import edu.git.gams.audio.UltrasonicTransmitter
 import edu.git.gams.data.api.ApiClient
 import edu.git.gams.data.model.*
@@ -115,6 +116,7 @@ fun TeacherScreen(
     var manualReason by remember { mutableStateOf("Microphone failed to decode tone") }
     var isSubmittingManual by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
+    var showTokenDebug by remember { mutableStateOf(false) }
 
     suspend fun refreshSessionDetails(sessionId: String) {
         try {
@@ -174,7 +176,7 @@ fun TeacherScreen(
                     activeSessionId = s.id
                     division = s.division
                     if (s.status == "active") {
-                        sessionRemainingSeconds = 60
+                        sessionRemainingSeconds = computeRemainingSeconds(s.startTime, s.durationSeconds)
                         viewMode = TeacherViewMode.BROADCASTING
                         refreshSessionDetails(s.id)
                     } else if (s.status == "reviewing") {
@@ -196,24 +198,25 @@ fun TeacherScreen(
         }
     }
 
-    // Countdown timer during BROADCASTING -> transitions to WRAP_UP (does NOT auto-close until teacher clicks OK)
-    LaunchedEffect(viewMode, sessionRemainingSeconds) {
-        if (viewMode == TeacherViewMode.BROADCASTING && sessionRemainingSeconds > 0) {
+    // Countdown timer during BROADCASTING -> transitions to WRAP_UP (keyed on viewMode + activeSessionId to prevent per-tick drift)
+    LaunchedEffect(viewMode, activeSessionId) {
+        if (viewMode != TeacherViewMode.BROADCASTING) return@LaunchedEffect
+        while (viewMode == TeacherViewMode.BROADCASTING && sessionRemainingSeconds > 0) {
             delay(1000)
             sessionRemainingSeconds--
-            if (sessionRemainingSeconds <= 0) {
-                transmitter.stop()
-                currentToken = ""
-                val sId = activeSessionId
-                viewMode = TeacherViewMode.WRAP_UP
-                if (sId != null) {
-                    try {
-                        ApiClient.service.stopBroadcast(token, sId)
-                        refreshSessionDetails(sId)
-                    } catch (_: Exception) {}
-                }
-                Toast.makeText(context, "Time up! Review absentees and tap OK to save.", Toast.LENGTH_LONG).show()
+        }
+        if (viewMode == TeacherViewMode.BROADCASTING && sessionRemainingSeconds <= 0) {
+            transmitter.stop()
+            currentToken = ""
+            val sId = activeSessionId
+            viewMode = TeacherViewMode.WRAP_UP
+            if (sId != null) {
+                try {
+                    ApiClient.service.stopBroadcast(token, sId)
+                    refreshSessionDetails(sId)
+                } catch (_: Exception) {}
             }
+            Toast.makeText(context, "Time up! Review absentees and tap OK to save.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -234,6 +237,14 @@ fun TeacherScreen(
 
     fun handleFinalizeSession() {
         val sId = activeSessionId ?: return
+        if (reviewsQueue.isNotEmpty()) {
+            Toast.makeText(
+                context,
+                "Please approve or reject ${reviewsQueue.size} pending selfie(s) first.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         isFinalizing = true
         coroutineScope.launch {
             try {
@@ -247,7 +258,7 @@ fun TeacherScreen(
                     viewMode = TeacherViewMode.HOME
                     loadHomeData()
                 } else {
-                    Toast.makeText(context, "Could not finalize: ${res.message()}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, parseTeacherApiError(res), Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -337,7 +348,7 @@ fun TeacherScreen(
                             Column {
                                 Text("GAMS Faculty", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                                 Text(
-                                    text = "${sessionManager.getUserName() ?: "Teacher"} · Sem 7",
+                                    text = "${sessionManager.getUserName() ?: "Teacher"} · Sem ${courses.firstOrNull()?.semester ?: sessionManager.getSemester()}",
                                     fontSize = 12.sp,
                                     color = TextSecondary
                                 )
@@ -423,7 +434,7 @@ fun TeacherScreen(
                                 ) {
                                     item {
                                         Text(
-                                            text = "7TH SEMESTER SUBJECTS",
+                                            text = "SEMESTER ${courses.firstOrNull()?.semester ?: sessionManager.getSemester()} SUBJECTS",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = TextSecondary,
@@ -542,7 +553,22 @@ fun TeacherScreen(
                                                                     if (res.isSuccessful && res.body()?.success == true) {
                                                                         val body = res.body()!!
                                                                         activeSessionId = body.session?.id
+                                                                        activeSessionInfo = SessionInfoDto(
+                                                                            id = body.session?.id ?: "",
+                                                                            course = course,
+                                                                            semester = course.semester,
+                                                                            division = division,
+                                                                            period = 1,
+                                                                            durationSeconds = chosenDurationSeconds,
+                                                                            startTime = body.session?.startTime ?: "",
+                                                                            status = "active"
+                                                                        )
+                                                                        presentList = emptyList()
+                                                                        reviewList = emptyList()
+                                                                        absentList = emptyList()
+                                                                        reviewsQueue = emptyList()
                                                                         currentToken = body.currentToken ?: ""
+                                                                        showTokenDebug = false
                                                                         sessionRemainingSeconds = chosenDurationSeconds
                                                                         liveSubTab = LiveSubTab.REMAINING
                                                                         viewMode = TeacherViewMode.BROADCASTING
@@ -550,7 +576,7 @@ fun TeacherScreen(
                                                                             transmitter.start(currentToken, coroutineScope)
                                                                         }
                                                                     } else {
-                                                                        Toast.makeText(context, "Failed: ${res.message()}", Toast.LENGTH_SHORT).show()
+                                                                        Toast.makeText(context, parseTeacherApiError(res), Toast.LENGTH_LONG).show()
                                                                     }
                                                                 } catch (e: Exception) {
                                                                     Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -737,15 +763,32 @@ fun TeacherScreen(
 
                                 Spacer(modifier = Modifier.height(10.dp))
 
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = if (showTokenDebug) (currentToken.ifEmpty { "INITIALIZING..." }) else "••••••••",
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = TextPrimary,
+                                        letterSpacing = 4.sp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    IconButton(
+                                        onClick = { showTokenDebug = !showTokenDebug },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showTokenDebug) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showTokenDebug) "Hide token" else "Show token",
+                                            tint = TextMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = currentToken.ifEmpty { "INITIALIZING..." },
-                                    fontSize = 26.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = TextPrimary,
-                                    letterSpacing = 4.sp
-                                )
-                                Text(
-                                    text = "18.0–19.5 kHz ultrasonic token rotates in ${tokenRotatingRemainingSecs}s",
+                                    text = "Encrypted 18.0–19.5 kHz signal rotates in ${tokenRotatingRemainingSecs}s",
                                     fontSize = 11.5.sp,
                                     color = TextSecondary
                                 )
@@ -1080,6 +1123,19 @@ fun TeacherScreen(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (reviewsQueue.isNotEmpty()) {
+                                item {
+                                    Text("PENDING REVIEWS (${reviewsQueue.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFB300))
+                                }
+                                items(reviewsQueue, key = { "hist_rev_" + it.attendanceId }) { item ->
+                                    ReviewQueueCard(
+                                        item = item,
+                                        onApprove = { handleReviewDecision(item, "approved") },
+                                        onReject = { handleReviewDecision(item, "rejected") }
+                                    )
+                                }
+                            }
+
                             if (absentList.isNotEmpty()) {
                                 item {
                                     Text("ABSENT (${absentList.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ErrorRed)
@@ -1194,7 +1250,7 @@ fun TeacherScreen(
                                         refreshSessionDetails(sId)
                                         manualTarget = null
                                     } else {
-                                        Toast.makeText(context, "Update failed: ${res.message()}", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, parseTeacherApiError(res), Toast.LENGTH_LONG).show()
                                     }
                                 } catch (e: Exception) {
                                     Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -1490,4 +1546,26 @@ private fun formatIsoDate(iso: String?): String {
     } catch (_: Exception) {
         iso.take(10)
     }
+}
+
+private fun computeRemainingSeconds(startTimeIso: String?, durationSeconds: Int): Int {
+    if (startTimeIso.isNullOrBlank()) return durationSeconds.coerceAtLeast(30)
+    return try {
+        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val startMs = parser.parse(startTimeIso.take(19))?.time ?: return 60
+        val endMs = startMs + durationSeconds * 1000L
+        ((endMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(10)
+    } catch (_: Exception) {
+        60
+    }
+}
+
+private fun <T> parseTeacherApiError(res: retrofit2.Response<T>): String {
+    val errJson = try { res.errorBody()?.string() } catch (_: Exception) { null }
+    val parsed = try {
+        errJson?.let { Gson().fromJson(it, SimpleApiResponse::class.java)?.message }
+    } catch (_: Exception) { null }
+    return parsed ?: "Request failed (${res.code()})"
 }

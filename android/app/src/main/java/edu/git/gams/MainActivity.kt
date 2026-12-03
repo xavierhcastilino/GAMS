@@ -47,7 +47,8 @@ class MainActivity : ComponentActivity() {
                     var currentRole by remember { mutableStateOf(sessionManager.getRole()) }
                     var isLoggedIn by remember { mutableStateOf(sessionManager.isLoggedIn()) }
 
-                    if (!isLoggedIn) {
+                    if (!isLoggedIn || (currentRole != "teacher" && currentRole != "student")) {
+                        if (isLoggedIn) sessionManager.clear()
                         LoginScreen(
                             sessionManager = sessionManager,
                             onLoginSuccess = { user ->
