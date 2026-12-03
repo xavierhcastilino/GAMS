@@ -33,4 +33,4 @@ services:
         fromService:
           name: gams-face-service
           type: web
-          property: host
+          property: url

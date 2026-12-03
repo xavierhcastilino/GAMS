@@ -132,7 +132,7 @@ router.post('/mark', authenticate, requireRole('student'), upload.single('selfie
             imageBufferBase64: selfieBase64,
             threshold: MATCH_THRESHOLD,
           },
-          { timeout: 30000 }
+          { timeout: 45000 }
         );
 
         if (compareRes.data && typeof compareRes.data.similarity === 'number') {

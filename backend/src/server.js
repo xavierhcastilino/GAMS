@@ -62,7 +62,7 @@ app.get('/api/health/services', async (req, res) => {
     rawFaceUrl = `http://${rawFaceUrl}`;
   }
   try {
-    const faceRes = await axios.get(`${rawFaceUrl}/health`, { timeout: 25000 });
+    const faceRes = await axios.get(`${rawFaceUrl}/health`, { timeout: 45000 });
     res.json({
       backend: 'healthy',
       faceServiceUrl: rawFaceUrl,
