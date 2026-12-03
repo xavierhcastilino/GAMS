@@ -3,6 +3,7 @@ package edu.git.gams.ui.screens
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -89,7 +91,6 @@ fun TeacherScreen(
     // Start Session Configuration
     var selectedCourse by remember { mutableStateOf<CourseDto?>(null) }
     var division by remember { mutableStateOf("A") }
-    var period by remember { mutableStateOf(1) }
     var chosenDurationSeconds by remember { mutableStateOf(120) }
     var isStarting by remember { mutableStateOf(false) }
 
@@ -113,6 +114,7 @@ fun TeacherScreen(
     var manualTarget by remember { mutableStateOf<Pair<StudentRosterItemDto, String>?>(null) } // (student, targetStatus)
     var manualReason by remember { mutableStateOf("Microphone failed to decode tone") }
     var isSubmittingManual by remember { mutableStateOf(false) }
+    var showStopConfirmDialog by remember { mutableStateOf(false) }
 
     suspend fun refreshSessionDetails(sessionId: String) {
         try {
@@ -171,7 +173,6 @@ fun TeacherScreen(
                 if (s != null) {
                     activeSessionId = s.id
                     division = s.division
-                    period = s.period
                     if (s.status == "active") {
                         sessionRemainingSeconds = 60
                         viewMode = TeacherViewMode.BROADCASTING
@@ -279,6 +280,39 @@ fun TeacherScreen(
         }
     }
 
+    val shouldHandleBack = showStopConfirmDialog ||
+        manualTarget != null ||
+        viewMode != TeacherViewMode.HOME ||
+        homeTab != TeacherHomeTab.SUBJECTS ||
+        selectedCourse != null
+
+    BackHandler(enabled = shouldHandleBack) {
+        when {
+            showStopConfirmDialog -> showStopConfirmDialog = false
+            manualTarget != null -> if (!isSubmittingManual) manualTarget = null
+            viewMode == TeacherViewMode.HISTORY_EDIT -> {
+                activeSessionId = null
+                activeSessionInfo = null
+                viewMode = TeacherViewMode.HOME
+                homeTab = TeacherHomeTab.HISTORY
+                loadHomeData()
+            }
+            viewMode == TeacherViewMode.BROADCASTING -> {
+                showStopConfirmDialog = true
+            }
+            viewMode == TeacherViewMode.WRAP_UP -> {
+                activeSessionId = null
+                activeSessionInfo = null
+                viewMode = TeacherViewMode.HOME
+                homeTab = TeacherHomeTab.HISTORY
+                loadHomeData()
+                Toast.makeText(context, "Left in Past Classes (Needs Finalize).", Toast.LENGTH_SHORT).show()
+            }
+            homeTab == TeacherHomeTab.HISTORY -> homeTab = TeacherHomeTab.SUBJECTS
+            selectedCourse != null -> selectedCourse = null
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -378,7 +412,7 @@ fun TeacherScreen(
                             // SUBJECTS TAB (Option B)
                             if (courses.isEmpty()) {
                                 EmptyStateBox(
-                                    icon = Icons.Default.MenuBook,
+                                    icon = Icons.AutoMirrored.Filled.MenuBook,
                                     title = "No Subjects Assigned",
                                     subtitle = "Contact admin to assign your 7th semester subjects."
                                 )
@@ -476,22 +510,6 @@ fun TeacherScreen(
 
                                                     Spacer(modifier = Modifier.height(12.dp))
 
-                                                    // Period Chips
-                                                    Text("Period", fontSize = 12.sp, color = TextSecondary)
-                                                    Spacer(modifier = Modifier.height(6.dp))
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        (1..6).forEach { p ->
-                                                            SelectableChip(
-                                                                label = "P$p",
-                                                                selected = period == p,
-                                                                onClick = { period = p },
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                        }
-                                                    }
-
-                                                    Spacer(modifier = Modifier.height(12.dp))
-
                                                     // Duration Chips
                                                     Text("Ultrasonic Broadcast Duration", fontSize = 12.sp, color = TextSecondary)
                                                     Spacer(modifier = Modifier.height(6.dp))
@@ -518,7 +536,6 @@ fun TeacherScreen(
                                                                         StartSessionRequest(
                                                                             courseId = course.id,
                                                                             division = division,
-                                                                            period = period,
                                                                             durationSeconds = chosenDurationSeconds
                                                                         )
                                                                     )
@@ -588,7 +605,6 @@ fun TeacherScreen(
                                                 .clickable {
                                                     activeSessionId = item.id
                                                     division = item.division
-                                                    period = item.period
                                                     viewMode = if (item.status == "reviewing") {
                                                         TeacherViewMode.WRAP_UP
                                                     } else {
@@ -612,7 +628,7 @@ fun TeacherScreen(
                                                         )
                                                         Spacer(modifier = Modifier.width(8.dp))
                                                         Text(
-                                                            text = "Div ${item.division} · Period ${item.period}",
+                                                            text = "Div ${item.division}",
                                                             fontSize = 12.5.sp,
                                                             color = TextPrimary
                                                         )
@@ -695,7 +711,7 @@ fun TeacherScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "${activeSessionInfo?.course?.code ?: ""} · Div $division · P$period",
+                                            text = "${activeSessionInfo?.course?.code ?: ""} · Div $division",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 14.sp,
                                             color = TextPrimary
@@ -1032,7 +1048,7 @@ fun TeacherScreen(
                                 }
                                 Column {
                                     Text(
-                                        text = "${activeSessionInfo?.course?.code ?: "Session"} · Div $division · P$period",
+                                        text = "${activeSessionInfo?.course?.code ?: "Session"} · Div $division",
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = TextPrimary
@@ -1200,6 +1216,38 @@ fun TeacherScreen(
                 dismissButton = {
                     TextButton(onClick = { manualTarget = null }, enabled = !isSubmittingManual) {
                         Text("Cancel", color = TextSecondary)
+                    }
+                }
+            )
+        }
+
+        if (showStopConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showStopConfirmDialog = false },
+                containerColor = CardSurface,
+                shape = RoundedCornerShape(18.dp),
+                title = { Text("Stop Broadcast?", fontWeight = FontWeight.Bold, color = TextPrimary) },
+                text = {
+                    Text(
+                        "Going back will stop the ultrasonic broadcast and open the absentee review list.",
+                        fontSize = 13.sp,
+                        color = TextSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showStopConfirmDialog = false
+                            handleStopBroadcastEarly()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = ErrorRed)
+                    ) {
+                        Text("Stop & Review", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showStopConfirmDialog = false }) {
+                        Text("Keep Broadcasting", color = TextSecondary)
                     }
                 }
             )

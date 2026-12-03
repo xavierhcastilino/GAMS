@@ -1,5 +1,6 @@
 package edu.git.gams.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.camera.core.ImageCapture
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -93,21 +94,26 @@ fun StudentScreen(
         onDispose { receiver.stopListening() }
     }
 
-    fun fetchDashboard() {
-        isLoadingDashboard = true
-        dashboardError = null
+    fun fetchDashboard(silent: Boolean = false) {
+        if (!silent) {
+            isLoadingDashboard = true
+            dashboardError = null
+        }
         coroutineScope.launch {
             try {
                 val res = ApiClient.service.getStudentDashboard(token)
                 if (res.isSuccessful && res.body()?.success == true) {
                     dashboard = res.body()
-                } else {
+                    dashboardError = null
+                } else if (!silent) {
                     dashboardError = "Could not load subjects (${res.code()})."
                 }
             } catch (e: Exception) {
-                dashboardError = "Network error: ${e.localizedMessage ?: "Check connection"}"
+                if (!silent) {
+                    dashboardError = "Network error: ${e.localizedMessage ?: "Check connection"}"
+                }
             } finally {
-                isLoadingDashboard = false
+                if (!silent) isLoadingDashboard = false
             }
         }
     }
@@ -149,6 +155,58 @@ fun StudentScreen(
 
     LaunchedEffect(Unit) {
         fetchDashboard()
+    }
+
+    // Auto-poll dashboard & live review verdict so teacher approvals/marks show up automatically
+    LaunchedEffect(currentStep, attendanceResultStatus) {
+        while (currentStep == StudentFlowStep.DASHBOARD ||
+            (currentStep == StudentFlowStep.RESULT && attendanceResultStatus == "review")
+        ) {
+            delay(4000)
+            try {
+                val res = ApiClient.service.getStudentDashboard(token)
+                if (res.isSuccessful && res.body()?.success == true) {
+                    val body = res.body()!!
+                    dashboard = body
+                    if (currentStep == StudentFlowStep.RESULT && attendanceResultStatus == "review") {
+                        val sId = selectedSession?.id
+                        val card = body.courses.firstOrNull {
+                            it.activeSession?.id == sId || it.latestSession?.sessionId == sId
+                        }
+                        val updated = card?.attendanceStatus ?: card?.latestSession?.status
+                        if (updated != null && updated != "review" && updated != "pending") {
+                            attendanceResultStatus = updated
+                            attendanceMessage = when (updated) {
+                                "approved" -> "Your teacher approved your selfie!"
+                                "manual" -> "Marked present manually by your teacher."
+                                "rejected" -> "Rejected by teacher."
+                                else -> attendanceMessage
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    BackHandler(enabled = currentStep != StudentFlowStep.DASHBOARD) {
+        when (currentStep) {
+            StudentFlowStep.SUBJECT_HISTORY -> currentStep = StudentFlowStep.DASHBOARD
+            StudentFlowStep.LISTEN_ULTRASONIC -> {
+                receiver.stopListening()
+                currentStep = StudentFlowStep.DASHBOARD
+            }
+            StudentFlowStep.CAMERA_GATE -> {
+                decodedToken = null
+                currentStep = StudentFlowStep.DASHBOARD
+            }
+            StudentFlowStep.SUBMITTING -> { /* Wait for submission */ }
+            StudentFlowStep.RESULT -> {
+                currentStep = StudentFlowStep.DASHBOARD
+                fetchDashboard()
+            }
+            StudentFlowStep.DASHBOARD -> {}
+        }
     }
 
     Box(
@@ -344,15 +402,10 @@ fun StudentScreen(
                                             ) {
                                                 Column {
                                                     Text(
-                                                        text = "Period ${h.period}",
-                                                        fontWeight = FontWeight.Bold,
+                                                        text = formatStudentIsoDate(h.date),
+                                                        fontWeight = FontWeight.SemiBold,
                                                         fontSize = 14.sp,
                                                         color = TextPrimary
-                                                    )
-                                                    Text(
-                                                        text = formatStudentIsoDate(h.date),
-                                                        fontSize = 12.sp,
-                                                        color = TextSecondary
                                                     )
                                                 }
                                                 Surface(
@@ -430,7 +483,7 @@ fun StudentScreen(
                                     Spacer(modifier = Modifier.height(14.dp))
 
                                     Text(
-                                        text = "${selectedSession?.course?.code ?: "Class"} · Period ${selectedSession?.period ?: 1}",
+                                        text = "${selectedSession?.course?.code ?: "Class"} · Div ${selectedSession?.division ?: "A"}",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp,
                                         color = BrandAccent
@@ -641,6 +694,9 @@ fun StudentScreen(
                                 ) {
                                     val (icon, tint, title) = when (attendanceResultStatus) {
                                         "present" -> Triple(Icons.Default.CheckCircle, SuccessGreen, "Marked Present!")
+                                        "approved" -> Triple(Icons.Default.CheckCircle, SuccessGreen, "Approved by Teacher!")
+                                        "manual" -> Triple(Icons.Default.CheckCircle, SuccessGreen, "Marked Present!")
+                                        "rejected" -> Triple(Icons.Default.Cancel, ErrorRed, "Marked Absent")
                                         "review" -> Triple(Icons.Default.Schedule, Color(0xFFFFB300), "Queued for Review")
                                         else -> Triple(Icons.Default.Error, ErrorRed, "Submission Failed")
                                     }
@@ -738,7 +794,7 @@ private fun StudentSubjectCard(
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(shape = RoundedCornerShape(6.dp), color = SuccessGreen.copy(alpha = 0.16f)) {
                             Text(
-                                text = "LIVE · P${item.activeSession?.period ?: 1}",
+                                text = "LIVE NOW",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SuccessGreen,
@@ -778,16 +834,22 @@ private fun StudentSubjectCard(
             if (isLive) {
                 Spacer(modifier = Modifier.height(12.dp))
                 if (item.alreadyMarked) {
+                    val st = item.attendanceStatus?.lowercase()
+                    val stColor = when (st) {
+                        "present", "approved", "manual" -> SuccessGreen
+                        "review" -> Color(0xFFFFB300)
+                        else -> ErrorRed
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = SuccessGreen.copy(alpha = 0.12f),
+                        color = stColor.copy(alpha = 0.12f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Recorded for this class: ${item.attendanceStatus?.uppercase() ?: "SUBMITTED"}",
+                            text = "This Class: ${st?.uppercase() ?: "SUBMITTED"}",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = SuccessGreen,
+                            color = stColor,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(vertical = 10.dp)
                         )
@@ -802,6 +864,37 @@ private fun StudentSubjectCard(
                         Icon(Icons.Default.Hearing, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Mark Attendance", fontWeight = FontWeight.Bold, color = TextPrimary)
+                    }
+                }
+            } else if (item.latestSession != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val latestStatus = item.latestSession.status.lowercase()
+                val latestColor = when (latestStatus) {
+                    "present", "approved", "manual" -> SuccessGreen
+                    "review", "pending" -> Color(0xFFFFB300)
+                    else -> ErrorRed
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Last class: ${formatStudentIsoDate(item.latestSession.date)}",
+                        fontSize = 11.5.sp,
+                        color = TextSecondary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = latestColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = latestStatus.uppercase(),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = latestColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
                 }
             }

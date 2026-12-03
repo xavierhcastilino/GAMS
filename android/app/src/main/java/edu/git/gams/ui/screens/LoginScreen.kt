@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -17,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -24,7 +27,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -44,6 +50,7 @@ fun LoginScreen(
     onLoginSuccess: (UserDto) -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
     var isTeacher by remember { mutableStateOf(false) }
     var collegeId by remember { mutableStateOf("") }
@@ -52,6 +59,37 @@ fun LoginScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun performLogin() {
+        if (isLoading || collegeId.isBlank() || password.isBlank()) return
+        focusManager.clearFocus()
+        isLoading = true
+        errorMessage = null
+        val deviceId = sessionManager.getDeviceId()
+
+        coroutineScope.launch {
+            try {
+                val res = ApiClient.service.login(
+                    LoginRequest(collegeId.trim(), password, deviceId)
+                )
+                if (res.isSuccessful && res.body()?.success == true) {
+                    val body = res.body()!!
+                    sessionManager.saveAuth(body.token!!, body.user!!)
+                    onLoginSuccess(body.user)
+                } else {
+                    val errJson = res.errorBody()?.string()
+                    val parsedMsg = try {
+                        errJson?.let { Gson().fromJson(it, SimpleApiResponse::class.java)?.message }
+                    } catch (_: Exception) { null }
+                    errorMessage = parsedMsg ?: res.body()?.message ?: "Login failed (${res.code()})"
+                }
+            } catch (e: Exception) {
+                errorMessage = "Unable to reach server: ${e.localizedMessage ?: "Check your connection"}"
+            } finally {
+                isLoading = false
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -65,8 +103,7 @@ fun LoginScreen(
                     )
                 )
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
             .padding(horizontal = 24.dp)
     ) {
         Column(
@@ -76,7 +113,7 @@ fun LoginScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Rotated Diamond Accent Mark (Matches design reference)
             Canvas(modifier = Modifier.size(36.dp)) {
@@ -115,7 +152,7 @@ fun LoginScreen(
                 fontWeight = FontWeight.Normal
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Main Slate Navy Card
             Card(
@@ -256,6 +293,10 @@ fun LoginScreen(
                             )
                         },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -294,6 +335,13 @@ fun LoginScreen(
                             }
                         },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { performLogin() }
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -321,34 +369,7 @@ fun LoginScreen(
 
                     // Primary Button: "Let's go"
                     Button(
-                        onClick = {
-                            isLoading = true
-                            errorMessage = null
-                            val deviceId = sessionManager.getDeviceId()
-
-                            coroutineScope.launch {
-                                try {
-                                    val res = ApiClient.service.login(
-                                        LoginRequest(collegeId.trim(), password, deviceId)
-                                    )
-                                    if (res.isSuccessful && res.body()?.success == true) {
-                                        val body = res.body()!!
-                                        sessionManager.saveAuth(body.token!!, body.user!!)
-                                        onLoginSuccess(body.user)
-                                    } else {
-                                        val errJson = res.errorBody()?.string()
-                                        val parsedMsg = try {
-                                            errJson?.let { Gson().fromJson(it, SimpleApiResponse::class.java)?.message }
-                                        } catch (_: Exception) { null }
-                                        errorMessage = parsedMsg ?: res.body()?.message ?: "Login failed (${res.code()})"
-                                    }
-                                } catch (e: Exception) {
-                                    errorMessage = "Unable to reach server: ${e.localizedMessage ?: "Check your connection"}"
-                                } finally {
-                                    isLoading = false
-                                }
-                            }
-                        },
+                        onClick = { performLogin() },
                         enabled = !isLoading && collegeId.isNotBlank() && password.isNotBlank(),
                         shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.buttonColors(

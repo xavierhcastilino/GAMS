@@ -390,16 +390,33 @@ router.get('/student/dashboard', authenticate, requireRole('student'), async (re
           courseId: course._id,
           division,
           status: { $in: ['closed', 'reviewing'] },
-        }).select('_id');
+        })
+          .sort({ startTime: -1 })
+          .select('_id startTime status');
 
         const pastSessionIds = pastSessions.map((s) => s._id);
         let attendedClasses = 0;
+        let latestSession = null;
+
         if (pastSessionIds.length > 0) {
-          attendedClasses = await Attendance.countDocuments({
+          const studentRecords = await Attendance.find({
             sessionId: { $in: pastSessionIds },
             studentId: student._id,
-            status: { $in: ['present', 'approved', 'manual'] },
           });
+          const recMap = new Map();
+          studentRecords.forEach((r) => recMap.set(r.sessionId.toString(), r));
+
+          attendedClasses = studentRecords.filter((r) =>
+            ['present', 'approved', 'manual'].includes(r.status)
+          ).length;
+
+          const latest = pastSessions[0];
+          const latestRec = recMap.get(latest._id.toString());
+          latestSession = {
+            sessionId: latest._id,
+            date: latest.startTime,
+            status: latestRec ? latestRec.status : (latest.status === 'closed' ? 'absent' : 'pending'),
+          };
         }
 
         const totalClasses = pastSessionIds.length;
@@ -419,6 +436,7 @@ router.get('/student/dashboard', authenticate, requireRole('student'), async (re
           activeSession: activeSessionDto,
           alreadyMarked,
           attendanceStatus,
+          latestSession,
         };
       })
     );

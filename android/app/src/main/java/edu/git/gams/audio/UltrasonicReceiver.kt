@@ -5,8 +5,161 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import kotlinx.coroutines.*
-import kotlin.math.cos
 import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+
+/**
+ * Pure-Kotlin oversampled FSK stream decoder (shared between Android AudioRecord and unit tests).
+ * Uses 5ms steps over a 25ms Goertzel window and an ambient 17 kHz guard band to adapt to room noise.
+ */
+internal class FskStreamDecoder {
+
+    private val windowSamples = (UltrasonicConfig.SAMPLE_RATE * (UltrasonicConfig.BIT_DURATION_MS / 1000.0)).toInt()
+    private val stepSamples = (UltrasonicConfig.SAMPLE_RATE * (UltrasonicConfig.STEP_MS / 1000.0)).toInt()
+    private val stepsPerBit = (UltrasonicConfig.BIT_DURATION_MS / UltrasonicConfig.STEP_MS).coerceAtLeast(1)
+
+    private val ringBuffer = ShortArray(windowSamples)
+    private var filled = 0
+    private var stepAccumulator = 0
+
+    private enum class State { SEARCHING, IN_PREAMBLE, ALIGN_BIT_0, DECODING }
+    private var state = State.SEARCHING
+    private var stepsUntilSample = 0
+    private val decodedBits = mutableListOf<Int>()
+
+    fun feed(samples: ShortArray, count: Int): String? {
+        for (i in 0 until count) {
+            if (filled < windowSamples) {
+                ringBuffer[filled++] = samples[i]
+            } else {
+                System.arraycopy(ringBuffer, 1, ringBuffer, 0, windowSamples - 1)
+                ringBuffer[windowSamples - 1] = samples[i]
+            }
+            stepAccumulator++
+
+            if (filled == windowSamples && stepAccumulator >= stepSamples) {
+                stepAccumulator = 0
+                val token = processWindow()
+                if (token != null) return token
+            }
+        }
+        return null
+    }
+
+    private fun processWindow(): String? {
+        val eGuard = goertzelEnergy(ringBuffer, windowSamples, UltrasonicConfig.FREQ_GUARD)
+        val ePreamble = goertzelEnergy(ringBuffer, windowSamples, UltrasonicConfig.FREQ_PREAMBLE)
+        val e0 = goertzelEnergy(ringBuffer, windowSamples, UltrasonicConfig.FREQ_BIT_0)
+        val e1 = goertzelEnergy(ringBuffer, windowSamples, UltrasonicConfig.FREQ_BIT_1)
+        val eStop = goertzelEnergy(ringBuffer, windowSamples, UltrasonicConfig.FREQ_STOP)
+
+        val floor = max(400.0, eGuard * 2.5)
+
+        when (state) {
+            State.SEARCHING -> {
+                if (ePreamble > floor && ePreamble > e0 * 2.0 && ePreamble > e1 * 2.0) {
+                    state = State.IN_PREAMBLE
+                }
+            }
+
+            State.IN_PREAMBLE -> {
+                // Falling edge detected when bit-0 energy overtakes preamble or preamble fades
+                if (e0 > ePreamble || e1 > ePreamble || ePreamble < floor * 0.5) {
+                    decodedBits.clear()
+                    // Wait 2 steps (~10ms) so the 25ms window centers on Bit 0
+                    stepsUntilSample = 2
+                    state = State.ALIGN_BIT_0
+                }
+            }
+
+            State.ALIGN_BIT_0 -> {
+                stepsUntilSample--
+                if (stepsUntilSample <= 0) {
+                    decodedBits.add(if (e1 > e0) 1 else 0)
+                    stepsUntilSample = stepsPerBit
+                    state = State.DECODING
+                }
+            }
+
+            State.DECODING -> {
+                stepsUntilSample--
+                if (stepsUntilSample <= 0) {
+                    stepsUntilSample = stepsPerBit
+
+                    val bitEnergyMax = max(e0, e1)
+                    if (eStop > floor && eStop > bitEnergyMax * 1.8 && decodedBits.size >= 72) {
+                        val token = parseBitsToToken(decodedBits)
+                        reset()
+                        if (token != null) return token
+                        return null
+                    }
+
+                    decodedBits.add(if (e1 > e0) 1 else 0)
+                    if (decodedBits.size == 72) {
+                        val token = parseBitsToToken(decodedBits)
+                        if (token != null) {
+                            reset()
+                            return token
+                        }
+                    } else if (decodedBits.size > 76) {
+                        reset()
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun reset() {
+        state = State.SEARCHING
+        decodedBits.clear()
+        stepsUntilSample = 0
+    }
+
+    private fun parseBitsToToken(bits: List<Int>): String? {
+        if (bits.size < 72) return null
+        val bytes = IntArray(9)
+        for (i in 0 until 9) {
+            var b = 0
+            for (j in 0 until 8) {
+                b = (b shl 1) or bits[i * 8 + j]
+            }
+            bytes[i] = b
+        }
+
+        var calculatedChecksum = 0
+        val tokenChars = StringBuilder(8)
+        for (i in 0 until 8) {
+            val byteVal = bytes[i]
+            val ch = byteVal.toChar()
+            if (!ch.isLetterOrDigit()) return null
+            calculatedChecksum = (calculatedChecksum + byteVal) and 0xFF
+            tokenChars.append(ch)
+        }
+
+        return if (calculatedChecksum == bytes[8]) tokenChars.toString() else null
+    }
+
+    private fun goertzelEnergy(buffer: ShortArray, numSamples: Int, targetFreq: Double): Double {
+        val sampleRate = UltrasonicConfig.SAMPLE_RATE.toDouble()
+        val k = (0.5 + ((numSamples.toDouble() * targetFreq) / sampleRate)).toInt()
+        val omega = (2.0 * PI * k) / numSamples.toDouble()
+        val coeff = 2.0 * cos(omega)
+
+        var q0: Double
+        var q1 = 0.0
+        var q2 = 0.0
+
+        for (i in 0 until numSamples) {
+            q0 = coeff * q1 - q2 + buffer[i]
+            q2 = q1
+            q1 = q0
+        }
+
+        return (q1 * q1 + q2 * q2 - q1 * q2 * coeff) / numSamples
+    }
+}
 
 class UltrasonicReceiver {
 
@@ -28,7 +181,6 @@ class UltrasonicReceiver {
             AudioFormat.ENCODING_PCM_16BIT
         )
 
-        // Try UNPROCESSED (raw acoustics) first, fallback to DEFAULT
         audioRecord = try {
             AudioRecord(
                 MediaRecorder.AudioSource.UNPROCESSED,
@@ -55,68 +207,21 @@ class UltrasonicReceiver {
         audioRecord?.startRecording()
         isListening = true
 
-        val windowSize = (UltrasonicConfig.SAMPLE_RATE * (UltrasonicConfig.BIT_DURATION_MS / 1000.0)).toInt()
-        val readBuffer = ShortArray(windowSize)
+        val stepSamples = (UltrasonicConfig.SAMPLE_RATE * (UltrasonicConfig.STEP_MS / 1000.0)).toInt()
+        val readBuffer = ShortArray(stepSamples)
+        val decoder = FskStreamDecoder()
 
         listenJob = scope.launch(Dispatchers.Default) {
-            val decodedBits = mutableListOf<Int>()
-            var state = 0 // 0: SEARCHING, 1: IN_PREAMBLE, 2: DECODING
-
             while (isActive && isListening) {
-                val read = audioRecord?.read(readBuffer, 0, windowSize) ?: -1
+                val read = audioRecord?.read(readBuffer, 0, stepSamples) ?: -1
                 if (read <= 0) continue
 
-                val energyPreamble = goertzelEnergy(readBuffer, read, UltrasonicConfig.FREQ_PREAMBLE)
-                val energy0 = goertzelEnergy(readBuffer, read, UltrasonicConfig.FREQ_BIT_0)
-                val energy1 = goertzelEnergy(readBuffer, read, UltrasonicConfig.FREQ_BIT_1)
-                val energyStop = goertzelEnergy(readBuffer, read, UltrasonicConfig.FREQ_STOP)
-
-                val noiseThreshold = 10000.0
-
-                when (state) {
-                    0 -> { // SEARCHING FOR PREAMBLE
-                        if (energyPreamble > noiseThreshold && energyPreamble > energy0 * 2.0 && energyPreamble > energy1 * 2.0) {
-                            state = 1 // Preamble detected! Wait for it to finish.
-                        }
+                val token = decoder.feed(readBuffer, read)
+                if (token != null) {
+                    withContext(Dispatchers.Main) {
+                        onTokenDecoded(token)
                     }
-                    1 -> { // IN_PREAMBLE: Wait for falling edge
-                        val preambleEnded = (energyPreamble < noiseThreshold) || (energy0 > energyPreamble) || (energy1 > energyPreamble)
-                        if (preambleEnded) {
-                            state = 2 // Data bits begin now!
-                            decodedBits.clear()
-                            val bit = if (energy1 > energy0) 1 else 0
-                            decodedBits.add(bit)
-                        }
-                    }
-                    2 -> { // DECODING BITS
-                        if (energyStop > noiseThreshold && energyStop > energy0 * 2.0 && energyStop > energy1 * 2.0) {
-                            // Stop tone reached
-                            val token = parseBitsToToken(decodedBits)
-                            if (token != null) {
-                                withContext(Dispatchers.Main) {
-                                    onTokenDecoded(token)
-                                }
-                                break
-                            } else {
-                                state = 0 // Reset search for next burst
-                            }
-                        } else if (energy0 > noiseThreshold || energy1 > noiseThreshold) {
-                            val bit = if (energy1 > energy0) 1 else 0
-                            decodedBits.add(bit)
-
-                            if (decodedBits.size >= 72) {
-                                val token = parseBitsToToken(decodedBits)
-                                if (token != null) {
-                                    withContext(Dispatchers.Main) {
-                                        onTokenDecoded(token)
-                                    }
-                                    break
-                                } else if (decodedBits.size > 80) {
-                                    state = 0 // Overrun, reset search
-                                }
-                            }
-                        }
-                    }
+                    break
                 }
             }
         }
@@ -131,55 +236,5 @@ class UltrasonicReceiver {
             audioRecord?.release()
         } catch (_: Exception) {}
         audioRecord = null
-    }
-
-    private fun parseBitsToToken(bits: List<Int>): String? {
-        if (bits.size < 72) return null
-        val bytes = mutableListOf<Int>()
-
-        for (i in 0 until 72 step 8) {
-            var b = 0
-            for (j in 0 until 8) {
-                b = (b shl 1) or bits[i + j]
-            }
-            bytes.add(b)
-        }
-
-        // Validate checksum
-        var calculatedChecksum = 0
-        val tokenChars = StringBuilder()
-        for (i in 0 until 8) {
-            val byteVal = bytes[i]
-            calculatedChecksum = (calculatedChecksum + byteVal) and 0xFF
-            tokenChars.append(byteVal.toChar())
-        }
-
-        val receivedChecksum = bytes[8]
-        if (calculatedChecksum == receivedChecksum) {
-            return tokenChars.toString()
-        }
-        return null
-    }
-
-    /**
-     * Highly efficient Goertzel filter for single frequency bin energy.
-     */
-    private fun goertzelEnergy(buffer: ShortArray, numSamples: Int, targetFreq: Double): Double {
-        val sampleRate = UltrasonicConfig.SAMPLE_RATE.toDouble()
-        val k = (0.5 + ((numSamples.toDouble() * targetFreq) / sampleRate)).toInt()
-        val omega = (2.0 * PI * k) / numSamples.toDouble()
-        val coeff = 2.0 * cos(omega)
-
-        var q0 = 0.0
-        var q1 = 0.0
-        var q2 = 0.0
-
-        for (i in 0 until numSamples) {
-            q0 = coeff * q1 - q2 + buffer[i]
-            q2 = q1
-            q1 = q0
-        }
-
-        return (q1 * q1 + q2 * q2 - q1 * q2 * coeff) / numSamples
     }
 }

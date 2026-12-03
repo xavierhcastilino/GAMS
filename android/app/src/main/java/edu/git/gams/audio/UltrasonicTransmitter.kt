@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import kotlinx.coroutines.*
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 
 class UltrasonicTransmitter {
@@ -75,12 +76,13 @@ class UltrasonicTransmitter {
         audioTrack = null
     }
 
-    private fun synthesizeFskBurst(token: String): ShortArray {
+    internal fun synthesizeFskBurst(token: String): ShortArray {
+        val cleanToken = token.trim().uppercase()
         val bits = mutableListOf<Int>()
 
         // Convert token chars to 8-bit ASCII bits
         var checksum = 0
-        for (char in token) {
+        for (char in cleanToken) {
             val byteVal = char.code
             checksum = (checksum + byteVal) and 0xFF
             for (i in 7 downTo 0) {
@@ -102,16 +104,11 @@ class UltrasonicTransmitter {
         val buffer = ShortArray(totalSamples)
         var writeIndex = 0
 
-        // 1. Sync Preamble Tone (18.0 kHz)
         writeIndex = appendSineTone(buffer, writeIndex, UltrasonicConfig.FREQ_PREAMBLE, preambleSamples)
-
-        // 2. Data Bits (18.5 kHz for '0', 19.0 kHz for '1')
         for (bit in bits) {
             val freq = if (bit == 0) UltrasonicConfig.FREQ_BIT_0 else UltrasonicConfig.FREQ_BIT_1
             writeIndex = appendSineTone(buffer, writeIndex, freq, bitSamples)
         }
-
-        // 3. Stop Tone (19.5 kHz)
         appendSineTone(buffer, writeIndex, UltrasonicConfig.FREQ_STOP, stopSamples)
 
         return buffer
@@ -119,21 +116,24 @@ class UltrasonicTransmitter {
 
     private fun appendSineTone(buffer: ShortArray, offset: Int, freq: Double, count: Int): Int {
         val sampleRate = UltrasonicConfig.SAMPLE_RATE.toDouble()
-        val maxAmplitude = 26000.0 // Headroom below 32767 to avoid clipping distortion
+        val maxAmplitude = 26000.0
+        val rampLength = (count * 0.12).coerceAtMost(64.0)
 
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
             var sample = sin(2.0 * PI * freq * t)
 
-            // Smooth cosine ramp at start and end to prevent audible high-frequency clicks
-            val rampLength = (count * 0.1).coerceAtMost(48.0)
+            // Smooth raised-cosine fade-in/out to prevent audible speaker clicks
             if (i < rampLength) {
-                sample *= (i / rampLength)
+                sample *= 0.5 * (1.0 - cos(PI * i / rampLength))
             } else if (i > count - rampLength) {
-                sample *= ((count - i) / rampLength)
+                sample *= 0.5 * (1.0 - cos(PI * (count - i) / rampLength))
             }
 
-            buffer[offset + i] = (sample * maxAmplitude).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            buffer[offset + i] = (sample * maxAmplitude)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
         }
         return offset + count
     }

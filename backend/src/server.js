@@ -54,6 +54,29 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// Combined backend + face-service health check
+app.get('/api/health/services', async (req, res) => {
+  const axios = require('axios');
+  let rawFaceUrl = process.env.FACE_SERVICE_URL || 'http://127.0.0.1:8000';
+  if (!rawFaceUrl.startsWith('http://') && !rawFaceUrl.startsWith('https://')) {
+    rawFaceUrl = `http://${rawFaceUrl}`;
+  }
+  try {
+    const faceRes = await axios.get(`${rawFaceUrl}/health`, { timeout: 25000 });
+    res.json({
+      backend: 'healthy',
+      faceServiceUrl: rawFaceUrl,
+      faceService: faceRes.data,
+    });
+  } catch (err) {
+    res.status(503).json({
+      backend: 'healthy',
+      faceServiceUrl: rawFaceUrl,
+      faceService: { status: 'unreachable', error: err.message },
+    });
+  }
+});
+
 // Wireless APK Download Portal with QR Code
 app.get('/download', async (req, res) => {
   const host = req.headers.host || '192.168.1.8:5000';

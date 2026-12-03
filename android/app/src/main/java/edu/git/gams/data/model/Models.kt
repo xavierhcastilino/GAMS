@@ -152,6 +152,12 @@ data class ActiveSessionDto(
     val windowSeconds: Int
 )
 
+data class LatestSessionStatusDto(
+    val sessionId: String,
+    val date: String,
+    val status: String
+)
+
 data class StudentCourseCardDto(
     val course: CourseDto,
     val totalClasses: Int = 0,
@@ -159,7 +165,8 @@ data class StudentCourseCardDto(
     val percentage: Int = 0,
     val activeSession: ActiveSessionDto? = null,
     val alreadyMarked: Boolean = false,
-    val attendanceStatus: String? = null
+    val attendanceStatus: String? = null,
+    val latestSession: LatestSessionStatusDto? = null
 )
 
 data class StudentDashboardResponse(

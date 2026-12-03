@@ -139,7 +139,9 @@ router.post('/mark', authenticate, requireRole('student'), upload.single('selfie
           matchScore = compareRes.data.similarity;
           isPresent = Boolean(compareRes.data.isMatch);
           if (!isPresent) {
-            reviewReason = `Low face match (${(matchScore * 100).toFixed(1)}% < ${(MATCH_THRESHOLD * 100).toFixed(0)}%)`;
+            reviewReason = compareRes.data.faceDetected === false
+              ? 'No clear face detected in selfie — queued for review'
+              : `Low face match (${(matchScore * 100).toFixed(1)}% < ${(MATCH_THRESHOLD * 100).toFixed(0)}%)`;
           }
         } else {
           reviewReason = 'Unexpected Face AI response — queued for review';
