@@ -10,6 +10,7 @@ const AuditLog = require('../models/AuditLog');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { getCurrentToken } = require('../utils/token');
 const { warmFaceService } = require('../utils/faceService');
+const { buildAttendanceWorkbook } = require('../utils/attendanceWorkbook');
 
 /**
  * Build Present / Review / Absent rosters strictly from students explicitly enrolled in the course.
@@ -172,36 +173,59 @@ function buildDateRange(dateStr, tzOffsetMinutesRaw) {
 }
 
 /**
+ * Validates and builds the shared MongoDB query for teacher history & XLSX export.
+ */
+function buildTeacherHistoryQuery(teacherId, { courseId, division, date, tzOffsetMinutes }) {
+  const query = {
+    teacherId,
+    status: { $in: ['closed', 'reviewing'] },
+  };
+  let cleanCourseId = null;
+  let cleanDivision = null;
+  let cleanDate = null;
+  let parsedTzOffset = 0;
+
+  if (courseId && courseId.toString().trim()) {
+    cleanCourseId = courseId.toString().trim();
+    if (!mongoose.Types.ObjectId.isValid(cleanCourseId)) {
+      return { error: 'Invalid courseId filter.' };
+    }
+    query.courseId = new mongoose.Types.ObjectId(cleanCourseId);
+  }
+
+  if (division && division.toString().trim() && division.toString().trim().toUpperCase() !== 'ALL') {
+    cleanDivision = division.toString().trim().toUpperCase();
+    query.division = cleanDivision;
+  }
+
+  if (date && date.toString().trim()) {
+    cleanDate = date.toString().trim();
+    const range = buildDateRange(cleanDate, tzOffsetMinutes);
+    if (!range) {
+      return { error: 'Invalid date filter. Use YYYY-MM-DD.' };
+    }
+    query.startTime = { $gte: range.start, $lt: range.end };
+  }
+
+  const rawTz = parseInt(tzOffsetMinutes, 10);
+  if (!Number.isNaN(rawTz)) {
+    parsedTzOffset = Math.max(-840, Math.min(840, rawTz));
+  }
+
+  return { query, cleanCourseId, cleanDivision, cleanDate, parsedTzOffset };
+}
+
+/**
  * GET /api/sessions/teacher/history
  * Filtered list of past sessions for the teacher (search by subject, division, and date).
  */
 router.get('/teacher/history', authenticate, requireRole('teacher', 'admin'), async (req, res) => {
   try {
-    const { courseId, division, date, tzOffsetMinutes } = req.query;
-    const query = {
-      teacherId: req.user._id,
-      status: { $in: ['closed', 'reviewing'] },
-    };
-
-    if (courseId && courseId.toString().trim()) {
-      const cleanCourseId = courseId.toString().trim();
-      if (!mongoose.Types.ObjectId.isValid(cleanCourseId)) {
-        return res.status(400).json({ success: false, message: 'Invalid courseId filter.' });
-      }
-      query.courseId = new mongoose.Types.ObjectId(cleanCourseId);
+    const built = buildTeacherHistoryQuery(req.user._id, req.query);
+    if (built.error) {
+      return res.status(400).json({ success: false, message: built.error });
     }
-
-    if (division && division.toString().trim() && division.toString().trim().toUpperCase() !== 'ALL') {
-      query.division = division.toString().trim().toUpperCase();
-    }
-
-    if (date && date.toString().trim()) {
-      const range = buildDateRange(date.toString(), tzOffsetMinutes);
-      if (!range) {
-        return res.status(400).json({ success: false, message: 'Invalid date filter. Use YYYY-MM-DD.' });
-      }
-      query.startTime = { $gte: range.start, $lt: range.end };
-    }
+    const { query } = built;
 
     const sessions = await Session.find(query)
       .populate('courseId', 'code name department semester studentIds')
@@ -300,6 +324,93 @@ router.get('/teacher/history', authenticate, requireRole('teacher', 'admin'), as
     res.json({ success: true, sessions: history });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * GET /api/sessions/teacher/history/export
+ * Generates and downloads an XLSX workbook matching the teacher's active filters.
+ */
+router.get('/teacher/history/export', authenticate, requireRole('teacher', 'admin'), async (req, res) => {
+  try {
+    const built = buildTeacherHistoryQuery(req.user._id, req.query);
+    if (built.error) {
+      return res.status(400).json({ success: false, message: built.error });
+    }
+    const { query, cleanCourseId, cleanDivision, cleanDate, parsedTzOffset } = built;
+
+    const sessions = await Session.find(query)
+      .populate('courseId', 'code name department semester studentIds')
+      .sort({ startTime: -1 })
+      .limit(200)
+      .lean();
+
+    if (sessions.length === 0) {
+      return res.status(404).json({
+        success: false,
+        code: 'NO_MATCHING_SESSIONS',
+        message: 'No matching past classes found for the selected filters.',
+      });
+    }
+
+    const sessionIds = sessions.map((s) => s._id);
+    const allStudentIds = [];
+    const seenStudentId = new Set();
+    for (const s of sessions) {
+      const ids = (s.courseId && Array.isArray(s.courseId.studentIds)) ? s.courseId.studentIds : [];
+      for (const sid of ids) {
+        const key = sid.toString();
+        if (!seenStudentId.has(key)) {
+          seenStudentId.add(key);
+          allStudentIds.push(sid);
+        }
+      }
+    }
+
+    const [enrolledUsers, attendanceRecords] = await Promise.all([
+      allStudentIds.length > 0
+        ? User.find({ _id: { $in: allStudentIds }, role: 'student' })
+            .select('_id collegeId name division')
+            .sort({ collegeId: 1 })
+            .lean()
+        : [],
+      Attendance.find({ sessionId: { $in: sessionIds } })
+        .select('sessionId studentId status matchScore reviewReason markedAt')
+        .lean(),
+    ]);
+
+    const selectedCourseCode = cleanCourseId
+      ? (sessions.find((s) => s.courseId)?.courseId?.code || 'Subject')
+      : 'AllSubjects';
+    const divPart = cleanDivision ? `Div${cleanDivision}` : 'AllDivs';
+    const datePart = cleanDate || 'AllDates';
+
+    const filterLabels = [
+      `Subject: ${cleanCourseId ? selectedCourseCode : 'All'}`,
+      `Division: ${cleanDivision || 'All'}`,
+      `Date: ${cleanDate || 'Any Date'}`,
+    ];
+
+    const buffer = await buildAttendanceWorkbook({
+      sessions,
+      enrolledUsers,
+      attendanceRecords,
+      filterSummary: filterLabels.join(' | '),
+      teacherName: req.user.name,
+      tzOffsetMinutes: parsedTzOffset,
+    });
+
+    const safeFilename = `GAMS_${selectedCourseCode}_${divPart}_${datePart}.xlsx`.replace(/[^A-Za-z0-9._-]/g, '_');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  } catch (err) {
+    console.error('History export error:', err);
+    res.status(500).json({ success: false, message: 'Failed to generate XLSX export.' });
   }
 });
 
@@ -519,99 +630,135 @@ router.get('/student/dashboard', authenticate, requireRole('student'), async (re
     const enrolledCourses = await Course.find({
       semester,
       studentIds: student._id,
-    }).sort({ code: 1 });
+    })
+      .select('_id code name department semester')
+      .sort({ code: 1 })
+      .lean();
 
-    const coursesData = await Promise.all(
-      enrolledCourses.map(async (course) => {
-        // Active session right now for this enrolled course + student's division
-        const active = await Session.findOne({
-          courseId: course._id,
-          division,
-          status: 'active',
-        }).sort({ startTime: -1 });
+    if (enrolledCourses.length === 0) {
+      return res.json({ success: true, semester, division, courses: [] });
+    }
 
-        let activeSessionDto = null;
-        let alreadyMarked = false;
-        let attendanceStatus = null;
+    const courseIds = enrolledCourses.map((c) => c._id);
 
-        if (active) {
-          const existingRec = await Attendance.findOne({
-            sessionId: active._id,
-            studentId: student._id,
-          });
-          alreadyMarked = !!existingRec;
-          attendanceStatus = existingRec ? existingRec.status : null;
-          activeSessionDto = {
-            id: active._id,
-            course: {
-              _id: course._id,
-              code: course.code,
-              name: course.name,
-              department: course.department,
-              semester: course.semester,
-            },
-            division: active.division,
-            period: active.period,
-            startTime: active.startTime,
-            windowSeconds: active.windowSeconds,
-          };
-        }
-
-        // Attendance stats across finalized/closed (and reviewing) sessions of this subject in this division
-        const pastSessions = await Session.find({
-          courseId: course._id,
-          division,
-          status: { $in: ['closed', 'reviewing'] },
-        })
-          .sort({ startTime: -1 })
-          .select('_id startTime status');
-
-        const pastSessionIds = pastSessions.map((s) => s._id);
-        let attendedClasses = 0;
-        let latestSession = null;
-
-        if (pastSessionIds.length > 0) {
-          const studentRecords = await Attendance.find({
-            sessionId: { $in: pastSessionIds },
-            studentId: student._id,
-          });
-          const recMap = new Map();
-          studentRecords.forEach((r) => recMap.set(r.sessionId.toString(), r));
-
-          attendedClasses = studentRecords.filter((r) =>
-            ['present', 'approved', 'manual'].includes(r.status)
-          ).length;
-
-          const latest = pastSessions[0];
-          const latestRec = recMap.get(latest._id.toString());
-          latestSession = {
-            sessionId: latest._id,
-            date: latest.startTime,
-            status: latestRec ? latestRec.status : (latest.status === 'closed' ? 'absent' : 'pending'),
-          };
-        }
-
-        const totalClasses = pastSessionIds.length;
-        const percentage = totalClasses > 0 ? Math.round((attendedClasses / totalClasses) * 100) : 0;
-
-        return {
-          course: {
-            _id: course._id,
-            code: course.code,
-            name: course.name,
-            department: course.department,
-            semester: course.semester,
-          },
-          totalClasses,
-          attendedClasses,
-          percentage,
-          activeSession: activeSessionDto,
-          alreadyMarked,
-          attendanceStatus,
-          latestSession,
-        };
+    const [activeSessions, pastSessions] = await Promise.all([
+      Session.find({
+        courseId: { $in: courseIds },
+        division,
+        status: 'active',
       })
-    );
+        .sort({ startTime: -1 })
+        .select('_id courseId division period startTime windowSeconds')
+        .lean(),
+      Session.find({
+        courseId: { $in: courseIds },
+        division,
+        status: { $in: ['closed', 'reviewing'] },
+      })
+        .sort({ startTime: -1 })
+        .select('_id courseId startTime status')
+        .lean(),
+    ]);
+
+    const activeByCourse = new Map();
+    for (const s of activeSessions) {
+      const cid = s.courseId.toString();
+      if (!activeByCourse.has(cid)) {
+        activeByCourse.set(cid, s);
+      }
+    }
+
+    const pastByCourse = new Map();
+    for (const s of pastSessions) {
+      const cid = s.courseId.toString();
+      if (!pastByCourse.has(cid)) {
+        pastByCourse.set(cid, []);
+      }
+      pastByCourse.get(cid).push(s);
+    }
+
+    const allRelevantSessionIds = [
+      ...activeSessions.map((s) => s._id),
+      ...pastSessions.map((s) => s._id),
+    ];
+
+    const attendanceRecords = allRelevantSessionIds.length > 0
+      ? await Attendance.find({
+          sessionId: { $in: allRelevantSessionIds },
+          studentId: student._id,
+        })
+          .select('sessionId status')
+          .lean()
+      : [];
+
+    const attendanceBySession = new Map();
+    for (const rec of attendanceRecords) {
+      attendanceBySession.set(rec.sessionId.toString(), rec);
+    }
+
+    const coursesData = enrolledCourses.map((course) => {
+      const cid = course._id.toString();
+      const active = activeByCourse.get(cid) || null;
+      const courseMeta = {
+        _id: course._id,
+        code: course.code,
+        name: course.name,
+        department: course.department,
+        semester: course.semester,
+      };
+
+      let activeSessionDto = null;
+      let alreadyMarked = false;
+      let attendanceStatus = null;
+
+      if (active) {
+        const existingRec = attendanceBySession.get(active._id.toString());
+        alreadyMarked = !!existingRec;
+        attendanceStatus = existingRec ? existingRec.status : null;
+        activeSessionDto = {
+          id: active._id,
+          course: courseMeta,
+          division: active.division,
+          period: active.period,
+          startTime: active.startTime,
+          windowSeconds: active.windowSeconds,
+        };
+      }
+
+      const coursePast = pastByCourse.get(cid) || [];
+      let attendedClasses = 0;
+      let latestSession = null;
+
+      if (coursePast.length > 0) {
+        for (const ps of coursePast) {
+          const rec = attendanceBySession.get(ps._id.toString());
+          if (rec && ['present', 'approved', 'manual'].includes(rec.status)) {
+            attendedClasses++;
+          }
+        }
+        const latest = coursePast[0];
+        const latestRec = attendanceBySession.get(latest._id.toString());
+        latestSession = {
+          sessionId: latest._id,
+          date: latest.startTime,
+          status: latestRec ? latestRec.status : (latest.status === 'closed' ? 'absent' : 'pending'),
+        };
+      }
+
+      const totalClasses = coursePast.length;
+      const percentage = totalClasses > 0 ? Math.round((attendedClasses / totalClasses) * 100) : 0;
+
+      return {
+        course: courseMeta,
+        totalClasses,
+        attendedClasses,
+        percentage,
+        activeSession: activeSessionDto,
+        alreadyMarked,
+        attendanceStatus,
+        latestSession,
+      };
+    });
 
     res.json({
       success: true,

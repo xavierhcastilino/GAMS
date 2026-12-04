@@ -50,8 +50,18 @@ import edu.git.gams.ui.components.TeacherLogoutAction
 import edu.git.gams.ui.components.TeacherLogoutCheckInput
 import edu.git.gams.ui.components.evaluateTeacherLogout
 import edu.git.gams.ui.theme.*
+import edu.git.gams.util.SavedReportResult
+import edu.git.gams.util.buildExportFileName
+import edu.git.gams.util.extractFilenameFromDisposition
+import edu.git.gams.util.openXlsxReport
+import edu.git.gams.util.saveXlsxToDownloads
+import edu.git.gams.util.shareXlsxReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope as withChildScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -64,6 +74,11 @@ enum class TeacherViewMode {
     WRAP_UP,
     HISTORY_EDIT
 }
+
+private data class ExportedReportInfo(
+    val saved: SavedReportResult,
+    val filterSummary: String
+)
 
 private enum class TeacherHomeTab {
     SUBJECTS,
@@ -139,6 +154,8 @@ fun TeacherScreen(
     var isSearchingHistory by remember { mutableStateOf(false) }
     var hasSearchedHistory by remember { mutableStateOf(false) }
     var historySearchError by remember { mutableStateOf<String?>(null) }
+    var isExportingXlsx by remember { mutableStateOf(false) }
+    var exportedReportInfo by remember { mutableStateOf<ExportedReportInfo?>(null) }
 
     suspend fun refreshSessionDetails(sessionId: String) {
         try {
@@ -195,6 +212,53 @@ fun TeacherScreen(
         }
     }
 
+    fun exportPastClassesXlsx() {
+        if (isExportingXlsx) return
+        isExportingXlsx = true
+        val courseIdSnapshot = historyCourseFilterId
+        val divSnapshot = historyDivisionFilter
+        val dateSnapshot = historyDateFilter
+        val courseCodeSnapshot = courses.firstOrNull { it.id == courseIdSnapshot }?.code
+        val tzOffsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+
+        val filterSummary = listOf(
+            "Subject: ${courseCodeSnapshot ?: "All"}",
+            "Division: ${divSnapshot ?: "All"}",
+            "Date: ${dateSnapshot?.let { formatDateChipLabel(it) } ?: "Any Date"}"
+        ).joinToString(" · ")
+
+        coroutineScope.launch {
+            try {
+                val res = ApiClient.service.exportTeacherHistoryXlsx(
+                    token = token,
+                    courseId = courseIdSnapshot,
+                    division = divSnapshot,
+                    date = dateSnapshot,
+                    tzOffsetMinutes = tzOffsetMinutes
+                )
+                if (res.isSuccessful && res.body() != null) {
+                    val bytes = withContext(Dispatchers.IO) { res.body()!!.bytes() }
+                    val fileName = extractFilenameFromDisposition(res.headers()["Content-Disposition"])
+                        ?: buildExportFileName(courseCodeSnapshot, divSnapshot, dateSnapshot)
+                    val saved = withContext(Dispatchers.IO) {
+                        saveXlsxToDownloads(context, bytes, fileName)
+                    }
+                    exportedReportInfo = ExportedReportInfo(saved = saved, filterSummary = filterSummary)
+                } else {
+                    Toast.makeText(context, parseTeacherApiError(res), Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "Export failed: ${e.localizedMessage ?: "Check connection"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                isExportingXlsx = false
+            }
+        }
+    }
+
     suspend fun refreshUnfinalizedStatus(): TeacherSessionDto? {
         return try {
             val curRes = ApiClient.service.getTeacherCurrentSession(token)
@@ -223,27 +287,37 @@ fun TeacherScreen(
         }
     }
 
+    suspend fun fetchHomeAndUnfinalized(): TeacherSessionDto? {
+        return withChildScope {
+            val coursesDeferred = async {
+                try { ApiClient.service.getTeacherCourses(token) } catch (_: Exception) { null }
+            }
+            val currentDeferred = async { refreshUnfinalizedStatus() }
+
+            val cRes = coursesDeferred.await()
+            if (cRes != null && cRes.isSuccessful && cRes.body()?.success == true) {
+                courses = cRes.body()!!.courses
+            }
+            currentDeferred.await()
+        }
+    }
+
     fun loadHomeData() {
         isLoadingHome = true
         coroutineScope.launch {
             try {
-                val cRes = ApiClient.service.getTeacherCourses(token)
-                if (cRes.isSuccessful && cRes.body()?.success == true) {
-                    courses = cRes.body()!!.courses
-                }
-                refreshUnfinalizedStatus()
-            } catch (_: Exception) {}
-            finally {
+                fetchHomeAndUnfinalized()
+            } finally {
                 isLoadingHome = false
             }
         }
     }
 
-    // Initial Load & Ongoing Session Resume
+    // Initial Load & Ongoing Session Resume (single parallel round-trip)
     LaunchedEffect(Unit) {
-        loadHomeData()
+        isLoadingHome = true
         try {
-            val s = refreshUnfinalizedStatus()
+            val s = fetchHomeAndUnfinalized()
             if (s != null) {
                 activeSessionId = s.id
                 division = s.division
@@ -258,6 +332,7 @@ fun TeacherScreen(
             }
         } catch (_: Exception) {
         } finally {
+            isLoadingHome = false
             isCheckingCurrentSession = false
         }
     }
@@ -391,7 +466,8 @@ fun TeacherScreen(
         }
     }
 
-    val shouldHandleBack = showHistoryDatePicker ||
+    val shouldHandleBack = exportedReportInfo != null ||
+        showHistoryDatePicker ||
         logoutDecision != null ||
         showStopConfirmDialog ||
         manualTarget != null ||
@@ -401,6 +477,7 @@ fun TeacherScreen(
 
     BackHandler(enabled = shouldHandleBack) {
         when {
+            exportedReportInfo != null -> exportedReportInfo = null
             showHistoryDatePicker -> showHistoryDatePicker = false
             logoutDecision != null -> logoutDecision = null
             showStopConfirmDialog -> showStopConfirmDialog = false
@@ -925,7 +1002,7 @@ fun TeacherScreen(
                                             }
                                             Button(
                                                 onClick = { searchPastClasses() },
-                                                enabled = !isSearchingHistory,
+                                                enabled = !isSearchingHistory && !isExportingXlsx,
                                                 shape = RoundedCornerShape(12.dp),
                                                 colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
                                                 modifier = Modifier.weight(1f).height(44.dp)
@@ -937,6 +1014,26 @@ fun TeacherScreen(
                                                     Spacer(modifier = Modifier.width(6.dp))
                                                     Text("Search Classes", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                                                 }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        OutlinedButton(
+                                            onClick = { exportPastClassesXlsx() },
+                                            enabled = !isExportingXlsx && !isSearchingHistory,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, AccentGold.copy(alpha = 0.7f)),
+                                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                                        ) {
+                                            if (isExportingXlsx) {
+                                                CircularProgressIndicator(color = AccentGold, strokeWidth = 2.dp, modifier = Modifier.size(17.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text("Generating XLSX...", color = AccentGold, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            } else {
+                                                Icon(Icons.Default.Download, contentDescription = null, tint = AccentGold, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Download XLSX (Current Filter)", color = AccentGold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                             }
                                         }
                                     }
@@ -1745,6 +1842,77 @@ fun TeacherScreen(
             ) {
                 DatePicker(state = datePickerState)
             }
+        }
+
+        exportedReportInfo?.let { report ->
+            AlertDialog(
+                onDismissRequest = { exportedReportInfo = null },
+                containerColor = CardSurface,
+                shape = RoundedCornerShape(20.dp),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.DownloadDone,
+                            contentDescription = null,
+                            tint = AccentGold,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("XLSX Report Saved", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = report.saved.fileName,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Filter: ${report.filterSummary}",
+                            fontSize = 12.sp,
+                            color = BrandAccent
+                        )
+                        Text(
+                            text = "Saved to ${report.saved.displayLocation}",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val saved = report.saved
+                                exportedReportInfo = null
+                                shareXlsxReport(context, saved.uri, saved.fileName)
+                            },
+                            border = BorderStroke(1.dp, InputBorder),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Share", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                val saved = report.saved
+                                exportedReportInfo = null
+                                openXlsxReport(context, saved.uri, saved.fileName)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentGold),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Open", color = OnGold, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { exportedReportInfo = null }) {
+                        Text("Done", color = TextSecondary)
+                    }
+                }
+            )
         }
     }
 }

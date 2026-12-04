@@ -2,9 +2,9 @@ name: Keep Render Services Warm
 
 on:
   schedule:
-    # Mon-Sat 08:30 AM - 06:24 PM IST (03:00 - 12:54 UTC) every 9 minutes.
-    # Uses ~530 of 750 shared Render free instance hours/month (~220h headroom).
-    - cron: '*/9 3-12 * * 1-6'
+    # Mon-Sat 08:30 AM - 06:25 PM IST (03:00 - 12:55 UTC) every 5 minutes
+    # for 10m jitter cushion under Render's 15m sleep limit (~530 / 750 free hrs/mo).
+    - cron: '*/5 3-12 * * 1-6'
   workflow_dispatch:
 
 jobs:

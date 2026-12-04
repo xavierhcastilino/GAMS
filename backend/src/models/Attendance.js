@@ -55,5 +55,6 @@ const attendanceSchema = new mongoose.Schema(
 
 // Enforce one record per student per session (PRD FR-8)
 attendanceSchema.index({ sessionId: 1, studentId: 1 }, { unique: true });
+attendanceSchema.index({ studentId: 1, sessionId: 1 });
 
 module.exports = mongoose.model('Attendance', attendanceSchema);

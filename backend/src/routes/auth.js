@@ -182,12 +182,10 @@ router.post('/login', loginLimiter, async (req, res) => {
     }
 
     const identifier = collegeId.trim();
-    const user = await User.findOne({
-      $or: [
-        { collegeId: identifier.toUpperCase() },
-        { email: identifier.toLowerCase() },
-      ],
-    });
+    const loginFilter = identifier.includes('@')
+      ? { email: identifier.toLowerCase() }
+      : { collegeId: identifier.toUpperCase() };
+    const user = await User.findOne(loginFilter).select('-referencePhotoBase64');
     if (!user) {
       return res.status(401).json({ success: false, message: 'Invalid credentials.' });
     }

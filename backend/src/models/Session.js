@@ -57,4 +57,8 @@ const sessionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+sessionSchema.index({ teacherId: 1, status: 1, startTime: -1 });
+sessionSchema.index({ courseId: 1, division: 1, status: 1, startTime: -1 });
+sessionSchema.index({ teacherId: 1, courseId: 1, status: 1 });
+
 module.exports = mongoose.model('Session', sessionSchema);

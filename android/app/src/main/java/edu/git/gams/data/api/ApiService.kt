@@ -1,6 +1,7 @@
 package edu.git.gams.data.api
 
 import edu.git.gams.data.model.*
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.*
 
@@ -44,6 +45,16 @@ interface ApiService {
         @Query("date") date: String? = null,
         @Query("tzOffsetMinutes") tzOffsetMinutes: Int? = null
     ): Response<TeacherHistoryResponse>
+
+    @Streaming
+    @GET("api/sessions/teacher/history/export")
+    suspend fun exportTeacherHistoryXlsx(
+        @Header("Authorization") token: String,
+        @Query("courseId") courseId: String? = null,
+        @Query("division") division: String? = null,
+        @Query("date") date: String? = null,
+        @Query("tzOffsetMinutes") tzOffsetMinutes: Int? = null
+    ): Response<ResponseBody>
 
     @POST("api/sessions/start")
     suspend fun startSession(

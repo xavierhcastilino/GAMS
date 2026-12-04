@@ -44,7 +44,6 @@ import edu.git.gams.data.model.*
 import edu.git.gams.data.storage.SessionManager
 import edu.git.gams.ui.theme.*
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -92,22 +91,12 @@ fun LoginScreen(
 
     // Shared status state
     var isLoading by remember { mutableStateOf(false) }
-    var showColdStartHint by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             ApiClient.warmUpServices()
-        }
-    }
-
-    LaunchedEffect(isLoading) {
-        if (isLoading) {
-            delay(3500)
-            showColdStartHint = true
-        } else {
-            showColdStartHint = false
         }
     }
 
@@ -416,7 +405,7 @@ fun LoginScreen(
                                 }
                             }
 
-                            AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage, showColdStartHint = showColdStartHint)
+                            AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage)
 
                             Spacer(modifier = Modifier.height(10.dp))
 
@@ -591,7 +580,7 @@ fun LoginScreen(
                                 }
                             }
 
-                            AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage, showColdStartHint = showColdStartHint)
+                            AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage)
 
                             Spacer(modifier = Modifier.height(16.dp))
 
@@ -659,7 +648,7 @@ fun LoginScreen(
                                     onDone = { performForgotVerify() }
                                 )
 
-                                AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage, showColdStartHint = showColdStartHint)
+                                AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage)
 
                                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -700,7 +689,7 @@ fun LoginScreen(
                                     onDone = { performResetPassword() }
                                 )
 
-                                AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage, showColdStartHint = showColdStartHint)
+                                AuthStatusMessages(errorMessage = errorMessage, infoMessage = infoMessage)
 
                                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -890,16 +879,7 @@ private fun AuthPasswordField(
 }
 
 @Composable
-private fun AuthStatusMessages(errorMessage: String?, infoMessage: String?, showColdStartHint: Boolean = false) {
-    if (showColdStartHint) {
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "Waking cloud server (first launch after idle may take ~20–30s)...",
-            color = TextSecondary,
-            fontSize = 12.sp,
-            lineHeight = 16.sp
-        )
-    }
+private fun AuthStatusMessages(errorMessage: String?, infoMessage: String?) {
     if (!errorMessage.isNullOrBlank()) {
         Spacer(modifier = Modifier.height(10.dp))
         Text(errorMessage, color = ErrorRed, fontSize = 12.5.sp, lineHeight = 16.sp)

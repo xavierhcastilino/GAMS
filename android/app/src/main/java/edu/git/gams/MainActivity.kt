@@ -13,9 +13,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import edu.git.gams.data.api.ApiClient
 import edu.git.gams.data.storage.SessionManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import edu.git.gams.ui.screens.LoginScreen
 import edu.git.gams.ui.screens.StudentScreen
@@ -37,6 +39,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         sessionManager = SessionManager(this)
+
+        // Pre-warm TLS connection & Render instance immediately on launch
+        lifecycleScope.launch(Dispatchers.IO) {
+            ApiClient.warmUpServices()
+        }
 
         // Request runtime permissions for Camera and Microphone
         checkAndRequestPermissions()
@@ -87,6 +94,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch(Dispatchers.IO) {
+            ApiClient.warmUpServices()
+        }
+    }
 
     private fun checkAndRequestPermissions() {
         val permissionsToRequest = mutableListOf<String>()

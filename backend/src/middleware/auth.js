@@ -43,7 +43,7 @@ const authenticate = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, getJwtSecret());
-    const user = await User.findById(decoded.id).select('-passwordHash');
+    const user = await User.findById(decoded.id).select('-passwordHash -referencePhotoBase64');
 
     if (!user) {
       return res.status(401).json({ success: false, message: 'User associated with token no longer exists.' });
