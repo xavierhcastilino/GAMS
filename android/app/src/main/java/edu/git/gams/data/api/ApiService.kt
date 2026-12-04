@@ -43,6 +43,9 @@ interface ApiService {
         @Query("courseId") courseId: String? = null,
         @Query("division") division: String? = null,
         @Query("date") date: String? = null,
+        @Query("month") month: String? = null,
+        @Query("startDate") startDate: String? = null,
+        @Query("endDate") endDate: String? = null,
         @Query("tzOffsetMinutes") tzOffsetMinutes: Int? = null
     ): Response<TeacherHistoryResponse>
 
@@ -53,6 +56,9 @@ interface ApiService {
         @Query("courseId") courseId: String? = null,
         @Query("division") division: String? = null,
         @Query("date") date: String? = null,
+        @Query("month") month: String? = null,
+        @Query("startDate") startDate: String? = null,
+        @Query("endDate") endDate: String? = null,
         @Query("tzOffsetMinutes") tzOffsetMinutes: Int? = null
     ): Response<ResponseBody>
 

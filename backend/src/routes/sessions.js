@@ -10,7 +10,7 @@ const AuditLog = require('../models/AuditLog');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { getCurrentToken } = require('../utils/token');
 const { warmFaceService } = require('../utils/faceService');
-const { buildAttendanceWorkbook } = require('../utils/attendanceWorkbook');
+const { buildAttendanceWorkbook, buildExportFilename } = require('../utils/attendanceWorkbook');
 
 /**
  * Build Present / Review / Absent rosters strictly from students explicitly enrolled in the course.
@@ -173,16 +173,43 @@ function buildDateRange(dateStr, tzOffsetMinutesRaw) {
 }
 
 /**
- * Validates and builds the shared MongoDB query for teacher history & XLSX export.
+ * Build UTC [start, end) range for a YYYY-MM month in client's timezone.
  */
-function buildTeacherHistoryQuery(teacherId, { courseId, division, date, tzOffsetMinutes }) {
+function buildMonthRange(monthStr, tzOffsetMinutesRaw) {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthStr.trim());
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  if (month < 1 || month > 12) return null;
+
+  let tzOffset = parseInt(tzOffsetMinutesRaw, 10);
+  if (Number.isNaN(tzOffset)) tzOffset = 0;
+  tzOffset = Math.max(-840, Math.min(840, tzOffset));
+
+  const startUtcMidnight = Date.UTC(year, month - 1, 1);
+  const endUtcMidnight = Date.UTC(year, month, 1);
+  return {
+    start: new Date(startUtcMidnight - tzOffset * 60 * 1000),
+    end: new Date(endUtcMidnight - tzOffset * 60 * 1000),
+  };
+}
+
+/**
+ * Validates and builds the shared MongoDB query for teacher history & XLSX export.
+ * Supports single `date` (YYYY-MM-DD), `month` (YYYY-MM), or `startDate`+`endDate` range.
+ */
+function buildTeacherHistoryQuery(teacherId, { courseId, division, date, month, startDate, endDate, tzOffsetMinutes }) {
   const query = {
     teacherId,
     status: { $in: ['closed', 'reviewing'] },
   };
   let cleanCourseId = null;
   let cleanDivision = null;
+  let filterMode = 'all';
   let cleanDate = null;
+  let cleanMonth = null;
+  let cleanStartDate = null;
+  let cleanEndDate = null;
   let parsedTzOffset = 0;
 
   if (courseId && courseId.toString().trim()) {
@@ -198,12 +225,42 @@ function buildTeacherHistoryQuery(teacherId, { courseId, division, date, tzOffse
     query.division = cleanDivision;
   }
 
-  if (date && date.toString().trim()) {
-    cleanDate = date.toString().trim();
-    const range = buildDateRange(cleanDate, tzOffsetMinutes);
+  const rawStart = startDate ? startDate.toString().trim() : '';
+  const rawEnd = endDate ? endDate.toString().trim() : '';
+  const rawMonth = month ? month.toString().trim() : '';
+  const rawDate = date ? date.toString().trim() : '';
+
+  if (rawStart || rawEnd) {
+    if (!rawStart || !rawEnd) {
+      return { error: 'Both startDate and endDate are required for a date range.' };
+    }
+    const startRange = buildDateRange(rawStart, tzOffsetMinutes);
+    const endRange = buildDateRange(rawEnd, tzOffsetMinutes);
+    if (!startRange || !endRange) {
+      return { error: 'Invalid date range. Use YYYY-MM-DD for startDate and endDate.' };
+    }
+    if (startRange.start.getTime() > endRange.start.getTime()) {
+      return { error: 'startDate cannot be after endDate.' };
+    }
+    filterMode = 'range';
+    cleanStartDate = rawStart;
+    cleanEndDate = rawEnd;
+    query.startTime = { $gte: startRange.start, $lt: endRange.end };
+  } else if (rawMonth) {
+    const monthRange = buildMonthRange(rawMonth, tzOffsetMinutes);
+    if (!monthRange) {
+      return { error: 'Invalid month filter. Use YYYY-MM.' };
+    }
+    filterMode = 'month';
+    cleanMonth = rawMonth;
+    query.startTime = { $gte: monthRange.start, $lt: monthRange.end };
+  } else if (rawDate) {
+    const range = buildDateRange(rawDate, tzOffsetMinutes);
     if (!range) {
       return { error: 'Invalid date filter. Use YYYY-MM-DD.' };
     }
+    filterMode = 'date';
+    cleanDate = rawDate;
     query.startTime = { $gte: range.start, $lt: range.end };
   }
 
@@ -212,7 +269,17 @@ function buildTeacherHistoryQuery(teacherId, { courseId, division, date, tzOffse
     parsedTzOffset = Math.max(-840, Math.min(840, rawTz));
   }
 
-  return { query, cleanCourseId, cleanDivision, cleanDate, parsedTzOffset };
+  return {
+    query,
+    cleanCourseId,
+    cleanDivision,
+    filterMode,
+    cleanDate,
+    cleanMonth,
+    cleanStartDate,
+    cleanEndDate,
+    parsedTzOffset,
+  };
 }
 
 /**
@@ -337,7 +404,17 @@ router.get('/teacher/history/export', authenticate, requireRole('teacher', 'admi
     if (built.error) {
       return res.status(400).json({ success: false, message: built.error });
     }
-    const { query, cleanCourseId, cleanDivision, cleanDate, parsedTzOffset } = built;
+    const {
+      query,
+      cleanCourseId,
+      cleanDivision,
+      filterMode,
+      cleanDate,
+      cleanMonth,
+      cleanStartDate,
+      cleanEndDate,
+      parsedTzOffset,
+    } = built;
 
     const sessions = await Session.find(query)
       .populate('courseId', 'code name department semester studentIds')
@@ -379,28 +456,35 @@ router.get('/teacher/history/export', authenticate, requireRole('teacher', 'admi
         .lean(),
     ]);
 
-    const selectedCourseCode = cleanCourseId
+    const subjectLabel = cleanCourseId
       ? (sessions.find((s) => s.courseId)?.courseId?.code || 'Subject')
-      : 'AllSubjects';
-    const divPart = cleanDivision ? `Div${cleanDivision}` : 'AllDivs';
-    const datePart = cleanDate || 'AllDates';
-
-    const filterLabels = [
-      `Subject: ${cleanCourseId ? selectedCourseCode : 'All'}`,
-      `Division: ${cleanDivision || 'All'}`,
-      `Date: ${cleanDate || 'Any Date'}`,
-    ];
+      : 'All Subjects';
+    const divisionLabel = cleanDivision ? `Div ${cleanDivision}` : 'All Divs';
 
     const buffer = await buildAttendanceWorkbook({
       sessions,
       enrolledUsers,
       attendanceRecords,
-      filterSummary: filterLabels.join(' | '),
       teacherName: req.user.name,
+      filterMode,
+      date: cleanDate,
+      month: cleanMonth,
+      startDate: cleanStartDate,
+      endDate: cleanEndDate,
       tzOffsetMinutes: parsedTzOffset,
     });
 
-    const safeFilename = `GAMS_${selectedCourseCode}_${divPart}_${datePart}.xlsx`.replace(/[^A-Za-z0-9._-]/g, '_');
+    const safeFilename = buildExportFilename({
+      subjectLabel,
+      divisionLabel,
+      filterMode,
+      date: cleanDate,
+      month: cleanMonth,
+      startDate: cleanStartDate,
+      endDate: cleanEndDate,
+      sessions,
+      tzOffsetMinutes: parsedTzOffset,
+    });
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

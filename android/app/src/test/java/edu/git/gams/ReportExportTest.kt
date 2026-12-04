@@ -2,6 +2,7 @@ package edu.git.gams
 
 import edu.git.gams.util.buildExportFileName
 import edu.git.gams.util.extractFilenameFromDisposition
+import edu.git.gams.util.sanitizeReportFileName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -9,38 +10,67 @@ import org.junit.Test
 class ReportExportTest {
 
     @Test
-    fun buildExportFileName_includesActiveFilters() {
+    fun buildExportFileName_dateRangeFormat() {
         assertEquals(
-            "GAMS_CS701_DivA_2026-12-04.xlsx",
-            buildExportFileName("CS701", "a", "2026-12-04")
+            "Attendance of CS701 Div A 01-12-2026 - 15-12-2026.xlsx",
+            buildExportFileName(
+                courseCode = "CS701",
+                division = "a",
+                startDate = "2026-12-01",
+                endDate = "2026-12-15"
+            )
         )
     }
 
     @Test
-    fun buildExportFileName_handlesEmptyAndAllFilters() {
+    fun buildExportFileName_monthFormat() {
         assertEquals(
-            "GAMS_AllSubjects_AllDivs_AllDates.xlsx",
+            "Attendance CS703 Div B December 2026.xlsx",
+            buildExportFileName(
+                courseCode = "CS703",
+                division = "b",
+                month = "2026-12"
+            )
+        )
+    }
+
+    @Test
+    fun buildExportFileName_singleDateFormat() {
+        assertEquals(
+            "Attendance CS701 Div A 04-12-2026.xlsx",
+            buildExportFileName(
+                courseCode = "CS701",
+                division = "A",
+                date = "2026-12-04"
+            )
+        )
+    }
+
+    @Test
+    fun buildExportFileName_handlesAllAndEmptyFilters() {
+        assertEquals(
+            "Attendance of All Subjects All Divs All Dates.xlsx",
             buildExportFileName(null, "ALL", null)
         )
         assertEquals(
-            "GAMS_AllSubjects_AllDivs_AllDates.xlsx",
+            "Attendance of All Subjects All Divs All Dates.xlsx",
             buildExportFileName("  ", "", "   ")
         )
     }
 
     @Test
-    fun buildExportFileName_sanitizesUnsafeCharacters() {
+    fun sanitizeReportFileName_preservesSpacesAndStripsIllegalChars() {
         assertEquals(
-            "GAMS_CS_701_DivA_B_2026_12_04.xlsx",
-            buildExportFileName("CS/701", "A/B", "2026:12:04")
+            "Attendance of CS_701 Div A_B 04-12-2026.xlsx",
+            sanitizeReportFileName("Attendance of CS/701 Div A:B 04-12-2026.xlsx")
         )
     }
 
     @Test
-    fun extractFilenameFromDisposition_parsesQuotedUnquotedAndMissing() {
+    fun extractFilenameFromDisposition_parsesSpacedUnquotedAndMissing() {
         assertEquals(
-            "GAMS_CS703_DivA_2026-12-04.xlsx",
-            extractFilenameFromDisposition("""attachment; filename="GAMS_CS703_DivA_2026-12-04.xlsx"""")
+            "Attendance CS703 Div A December 2026.xlsx",
+            extractFilenameFromDisposition("""attachment; filename="Attendance CS703 Div A December 2026.xlsx"""")
         )
         assertEquals(
             "report.xlsx",

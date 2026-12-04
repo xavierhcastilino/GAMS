@@ -19,13 +19,60 @@ data class SavedReportResult(
     val displayLocation: String
 )
 
-fun buildExportFileName(courseCode: String?, division: String?, date: String?): String {
-    val subjectPart = courseCode?.trim()?.takeIf { it.isNotEmpty() } ?: "AllSubjects"
+private val FULL_MONTH_NAMES = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+)
+
+fun sanitizeReportFileName(raw: String): String {
+    val cleaned = raw
+        .replace(Regex("""[/\\:*?"<>|]"""), "_")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .ifEmpty { "Attendance.xlsx" }
+    return if (cleaned.endsWith(".xlsx", ignoreCase = true)) cleaned else "$cleaned.xlsx"
+}
+
+private fun formatIsoDisplayDate(isoDate: String): String {
+    val m = Regex("""^(\d{4})-(\d{2})-(\d{2})$""").matchEntire(isoDate.trim()) ?: return isoDate.trim()
+    return "${m.groupValues[3]}-${m.groupValues[2]}-${m.groupValues[1]}"
+}
+
+private fun formatMonthDisplay(ym: String): String {
+    val m = Regex("""^(\d{4})-(\d{2})$""").matchEntire(ym.trim()) ?: return ym.trim()
+    val monthIdx = m.groupValues[2].toIntOrNull()?.minus(1) ?: -1
+    val monthName = FULL_MONTH_NAMES.getOrNull(monthIdx) ?: m.groupValues[2]
+    return "$monthName ${m.groupValues[1]}"
+}
+
+fun buildExportFileName(
+    courseCode: String?,
+    division: String?,
+    date: String? = null,
+    month: String? = null,
+    startDate: String? = null,
+    endDate: String? = null
+): String {
+    val subjectPart = courseCode?.trim()?.takeIf { it.isNotEmpty() } ?: "All Subjects"
     val divPart = division?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
-        ?.let { "Div${it.uppercase()}" } ?: "AllDivs"
-    val datePart = date?.trim()?.takeIf { it.isNotEmpty() } ?: "AllDates"
-    val raw = "GAMS_${subjectPart}_${divPart}_${datePart}.xlsx"
-    return raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        ?.let { "Div ${it.uppercase()}" } ?: "All Divs"
+
+    val cleanStart = startDate?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanEnd = endDate?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanMonth = month?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanDate = date?.trim()?.takeIf { it.isNotEmpty() }
+
+    val baseName = when {
+        cleanStart != null && cleanEnd != null ->
+            "Attendance of $subjectPart $divPart ${formatIsoDisplayDate(cleanStart)} - ${formatIsoDisplayDate(cleanEnd)}"
+        cleanMonth != null ->
+            "Attendance $subjectPart $divPart ${formatMonthDisplay(cleanMonth)}"
+        cleanDate != null ->
+            "Attendance $subjectPart $divPart ${formatIsoDisplayDate(cleanDate)}"
+        else ->
+            "Attendance of $subjectPart $divPart All Dates"
+    }
+    return sanitizeReportFileName("$baseName.xlsx")
 }
 
 fun extractFilenameFromDisposition(header: String?): String? {
@@ -39,7 +86,7 @@ fun saveXlsxToDownloads(
     bytes: ByteArray,
     fileName: String
 ): SavedReportResult {
-    val sanitized = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val sanitized = sanitizeReportFileName(fileName)
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val resolver = context.contentResolver

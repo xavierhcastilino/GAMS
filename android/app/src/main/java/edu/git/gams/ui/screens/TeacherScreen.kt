@@ -150,7 +150,12 @@ fun TeacherScreen(
     var historyCourseFilterId by remember { mutableStateOf<String?>(null) }
     var historyDivisionFilter by remember { mutableStateOf<String?>(null) }
     var historyDateFilter by remember { mutableStateOf<String?>(null) }
+    var historyMonthFilter by remember { mutableStateOf<String?>(null) }
+    var historyStartDateFilter by remember { mutableStateOf<String?>(null) }
+    var historyEndDateFilter by remember { mutableStateOf<String?>(null) }
     var showHistoryDatePicker by remember { mutableStateOf(false) }
+    var showHistoryMonthPicker by remember { mutableStateOf(false) }
+    var showHistoryRangePicker by remember { mutableStateOf(false) }
     var isSearchingHistory by remember { mutableStateOf(false) }
     var hasSearchedHistory by remember { mutableStateOf(false) }
     var historySearchError by remember { mutableStateOf<String?>(null) }
@@ -196,6 +201,9 @@ fun TeacherScreen(
                     courseId = historyCourseFilterId,
                     division = historyDivisionFilter,
                     date = historyDateFilter,
+                    month = historyMonthFilter,
+                    startDate = historyStartDateFilter,
+                    endDate = historyEndDateFilter,
                     tzOffsetMinutes = tzOffsetMinutes
                 )
                 if (hRes.isSuccessful && hRes.body()?.success == true) {
@@ -218,13 +226,26 @@ fun TeacherScreen(
         val courseIdSnapshot = historyCourseFilterId
         val divSnapshot = historyDivisionFilter
         val dateSnapshot = historyDateFilter
+        val monthSnapshot = historyMonthFilter
+        val startSnapshot = historyStartDateFilter
+        val endSnapshot = historyEndDateFilter
         val courseCodeSnapshot = courses.firstOrNull { it.id == courseIdSnapshot }?.code
         val tzOffsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+
+        val periodLabel = when {
+            startSnapshot != null && endSnapshot != null ->
+                "Range: ${formatRangeChipLabel(startSnapshot, endSnapshot)}"
+            monthSnapshot != null ->
+                "Month: ${formatMonthChipLabel(monthSnapshot)}"
+            dateSnapshot != null ->
+                "Date: ${formatDateChipLabel(dateSnapshot)}"
+            else -> "Date: Any Date"
+        }
 
         val filterSummary = listOf(
             "Subject: ${courseCodeSnapshot ?: "All"}",
             "Division: ${divSnapshot ?: "All"}",
-            "Date: ${dateSnapshot?.let { formatDateChipLabel(it) } ?: "Any Date"}"
+            periodLabel
         ).joinToString(" · ")
 
         coroutineScope.launch {
@@ -234,12 +255,22 @@ fun TeacherScreen(
                     courseId = courseIdSnapshot,
                     division = divSnapshot,
                     date = dateSnapshot,
+                    month = monthSnapshot,
+                    startDate = startSnapshot,
+                    endDate = endSnapshot,
                     tzOffsetMinutes = tzOffsetMinutes
                 )
                 if (res.isSuccessful && res.body() != null) {
                     val bytes = withContext(Dispatchers.IO) { res.body()!!.bytes() }
                     val fileName = extractFilenameFromDisposition(res.headers()["Content-Disposition"])
-                        ?: buildExportFileName(courseCodeSnapshot, divSnapshot, dateSnapshot)
+                        ?: buildExportFileName(
+                            courseCode = courseCodeSnapshot,
+                            division = divSnapshot,
+                            date = dateSnapshot,
+                            month = monthSnapshot,
+                            startDate = startSnapshot,
+                            endDate = endSnapshot
+                        )
                     val saved = withContext(Dispatchers.IO) {
                         saveXlsxToDownloads(context, bytes, fileName)
                     }
@@ -877,7 +908,11 @@ fun TeacherScreen(
                             }
                             val todayIso = remember { localDateOffsetIso(0) }
                             val yesterdayIso = remember { localDateOffsetIso(-1) }
-                            val hasAnyFilter = historyCourseFilterId != null || historyDivisionFilter != null || historyDateFilter != null
+                            val thisMonthIso = remember { currentMonthIso() }
+                            val hasAnyDateFilter = historyDateFilter != null ||
+                                historyMonthFilter != null ||
+                                (historyStartDateFilter != null && historyEndDateFilter != null)
+                            val hasAnyFilter = historyCourseFilterId != null || historyDivisionFilter != null || hasAnyDateFilter
 
                             Column(modifier = Modifier.fillMaxSize()) {
                                 // Compact Filter Panel
@@ -944,8 +979,8 @@ fun TeacherScreen(
 
                                         Spacer(modifier = Modifier.height(10.dp))
 
-                                        // 3. Date Filter
-                                        Text("Date", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                                        // 3. Date / Month / Range Filter
+                                        Text("Date / Period", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Row(
                                             modifier = Modifier
@@ -955,24 +990,65 @@ fun TeacherScreen(
                                         ) {
                                             FilterCategoryChip(
                                                 label = "Any Date",
-                                                selected = historyDateFilter == null,
-                                                onClick = { historyDateFilter = null }
+                                                selected = !hasAnyDateFilter,
+                                                onClick = {
+                                                    historyDateFilter = null
+                                                    historyMonthFilter = null
+                                                    historyStartDateFilter = null
+                                                    historyEndDateFilter = null
+                                                }
                                             )
                                             FilterCategoryChip(
                                                 label = "Today",
                                                 selected = historyDateFilter == todayIso,
-                                                onClick = { historyDateFilter = todayIso }
+                                                onClick = {
+                                                    historyDateFilter = todayIso
+                                                    historyMonthFilter = null
+                                                    historyStartDateFilter = null
+                                                    historyEndDateFilter = null
+                                                }
                                             )
                                             FilterCategoryChip(
                                                 label = "Yesterday",
                                                 selected = historyDateFilter == yesterdayIso,
-                                                onClick = { historyDateFilter = yesterdayIso }
+                                                onClick = {
+                                                    historyDateFilter = yesterdayIso
+                                                    historyMonthFilter = null
+                                                    historyStartDateFilter = null
+                                                    historyEndDateFilter = null
+                                                }
                                             )
                                             val isCustomDate = historyDateFilter != null && historyDateFilter != todayIso && historyDateFilter != yesterdayIso
                                             FilterCategoryChip(
                                                 label = if (isCustomDate) formatDateChipLabel(historyDateFilter!!) else "Pick Date",
                                                 selected = isCustomDate,
                                                 onClick = { showHistoryDatePicker = true }
+                                            )
+                                            FilterCategoryChip(
+                                                label = "This Month",
+                                                selected = historyMonthFilter == thisMonthIso,
+                                                onClick = {
+                                                    historyMonthFilter = thisMonthIso
+                                                    historyDateFilter = null
+                                                    historyStartDateFilter = null
+                                                    historyEndDateFilter = null
+                                                }
+                                            )
+                                            val isCustomMonth = historyMonthFilter != null && historyMonthFilter != thisMonthIso
+                                            FilterCategoryChip(
+                                                label = if (isCustomMonth) formatMonthChipLabel(historyMonthFilter!!) else "Pick Month",
+                                                selected = isCustomMonth,
+                                                onClick = { showHistoryMonthPicker = true }
+                                            )
+                                            val isRangeActive = historyStartDateFilter != null && historyEndDateFilter != null
+                                            FilterCategoryChip(
+                                                label = if (isRangeActive) {
+                                                    formatRangeChipLabel(historyStartDateFilter!!, historyEndDateFilter!!)
+                                                } else {
+                                                    "Date Range"
+                                                },
+                                                selected = isRangeActive,
+                                                onClick = { showHistoryRangePicker = true }
                                             )
                                         }
 
@@ -988,6 +1064,9 @@ fun TeacherScreen(
                                                         historyCourseFilterId = null
                                                         historyDivisionFilter = null
                                                         historyDateFilter = null
+                                                        historyMonthFilter = null
+                                                        historyStartDateFilter = null
+                                                        historyEndDateFilter = null
                                                         historySessions = emptyList()
                                                         hasSearchedHistory = false
                                                         historySearchError = null
@@ -1823,10 +1902,10 @@ fun TeacherScreen(
                     TextButton(
                         onClick = {
                             datePickerState.selectedDateMillis?.let { millis ->
-                                val utcFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                                    timeZone = TimeZone.getTimeZone("UTC")
-                                }
-                                historyDateFilter = utcFmt.format(Date(millis))
+                                historyDateFilter = utcMillisToIsoDate(millis)
+                                historyMonthFilter = null
+                                historyStartDateFilter = null
+                                historyEndDateFilter = null
                             }
                             showHistoryDatePicker = false
                         }
@@ -1842,6 +1921,122 @@ fun TeacherScreen(
             ) {
                 DatePicker(state = datePickerState)
             }
+        }
+
+        if (showHistoryRangePicker) {
+            val rangePickerState = rememberDateRangePickerState()
+            DatePickerDialog(
+                onDismissRequest = { showHistoryRangePicker = false },
+                colors = DatePickerDefaults.colors(containerColor = CardSurface),
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val startMs = rangePickerState.selectedStartDateMillis
+                            val endMs = rangePickerState.selectedEndDateMillis ?: startMs
+                            if (startMs != null && endMs != null) {
+                                historyStartDateFilter = utcMillisToIsoDate(minOf(startMs, endMs))
+                                historyEndDateFilter = utcMillisToIsoDate(maxOf(startMs, endMs))
+                                historyDateFilter = null
+                                historyMonthFilter = null
+                            }
+                            showHistoryRangePicker = false
+                        },
+                        enabled = rangePickerState.selectedStartDateMillis != null
+                    ) {
+                        Text("Apply Range", color = AccentGold, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showHistoryRangePicker = false }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                }
+            ) {
+                DateRangePicker(
+                    state = rangePickerState,
+                    modifier = Modifier.height(440.dp)
+                )
+            }
+        }
+
+        if (showHistoryMonthPicker) {
+            val calNow = remember { Calendar.getInstance() }
+            val initialYear = remember(historyMonthFilter) {
+                historyMonthFilter?.substringBefore("-")?.toIntOrNull() ?: calNow.get(Calendar.YEAR)
+            }
+            val initialMonth = remember(historyMonthFilter) {
+                historyMonthFilter?.substringAfter("-")?.toIntOrNull() ?: (calNow.get(Calendar.MONTH) + 1)
+            }
+            var pickerYear by remember { mutableStateOf(initialYear) }
+            var pickerMonth by remember { mutableStateOf(initialMonth) }
+            val monthLabels = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+            AlertDialog(
+                onDismissRequest = { showHistoryMonthPicker = false },
+                containerColor = CardSurface,
+                shape = RoundedCornerShape(18.dp),
+                title = {
+                    Text("Select Month", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { pickerYear -= 1 }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous Year", tint = TextPrimary)
+                            }
+                            Text(
+                                text = pickerYear.toString(),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AccentGold
+                            )
+                            IconButton(onClick = { pickerYear += 1 }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next Year", tint = TextPrimary)
+                            }
+                        }
+
+                        for (rowIdx in 0 until 4) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                for (colIdx in 0 until 3) {
+                                    val mNum = rowIdx * 3 + colIdx + 1
+                                    SelectableChip(
+                                        label = monthLabels[mNum - 1],
+                                        selected = pickerMonth == mNum,
+                                        onClick = { pickerMonth = mNum },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            historyMonthFilter = String.format(Locale.US, "%04d-%02d", pickerYear, pickerMonth)
+                            historyDateFilter = null
+                            historyStartDateFilter = null
+                            historyEndDateFilter = null
+                            showHistoryMonthPicker = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold)
+                    ) {
+                        Text("Select", color = OnGold, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showHistoryMonthPicker = false }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                }
+            )
         }
 
         exportedReportInfo?.let { report ->
@@ -1952,6 +2147,37 @@ private fun formatDateChipLabel(isoDate: String): String {
         SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(parsed)
     } catch (_: Exception) {
         isoDate
+    }
+}
+
+private fun currentMonthIso(): String {
+    return SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+}
+
+private fun utcMillisToIsoDate(millis: Long): String {
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }.format(Date(millis))
+}
+
+private fun formatMonthChipLabel(ym: String): String {
+    return try {
+        val parsed = SimpleDateFormat("yyyy-MM", Locale.US).parse(ym) ?: return ym
+        SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(parsed)
+    } catch (_: Exception) {
+        ym
+    }
+}
+
+private fun formatRangeChipLabel(startIso: String, endIso: String): String {
+    return try {
+        val inFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val outFmt = SimpleDateFormat("dd MMM", Locale.getDefault())
+        val s = inFmt.parse(startIso)
+        val e = inFmt.parse(endIso)
+        if (s != null && e != null) "${outFmt.format(s)} - ${outFmt.format(e)}" else "$startIso - $endIso"
+    } catch (_: Exception) {
+        "$startIso - $endIso"
     }
 }
 

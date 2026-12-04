@@ -1,0 +1,187 @@
+GAMS - PROJECT DIARY
+================================================================================
+
+SECTION 1
+--------------------------------------------------------------------------------
+Row 1
+Date: 24/4/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. Problem statement and proxy attendance flaws.
+2. Dual-proof concept: ultrasound and face match.
+3. Core user roles and MVP scope.
+
+Row 3
+Suggestion by Guide:
+1. Avoid BLE/GPS due to wall leakage.
+2. Focus only on Android MVP first.
+3. Prepare a clear requirements document.
+
+Row 4
+compliance by the students on the suggestions given:
+1. Selected 18.0-19.5 kHz acoustic signal instead.
+2. Deferred iOS and ERP integration to future scope.
+3. Completed and reviewed the project PRD.
+
+
+SECTION 2
+--------------------------------------------------------------------------------
+Row 1
+Date: 22/5/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. System architecture: Android, Node.js, FastAPI, MongoDB.
+2. Database schema and unique session constraints.
+3. Biometric privacy under DPDP Act 2023.
+
+Row 3
+Suggestion by Guide:
+1. Separate face recognition into a Python service.
+2. Avoid storing raw audio or permanent selfies.
+
+Row 4
+compliance by the students on the suggestions given:
+1. Decoupled FastAPI face service from Node.js API.
+2. Stored only 128-d face embeddings in database.
+
+
+SECTION 3
+--------------------------------------------------------------------------------
+Row 1
+Date: 26/6/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. Ultrasonic FSK transmission and Goertzel reception.
+2. Rotating HMAC-SHA256 tokens (20-second window).
+3. Hardware Keystore device binding at login.
+
+Row 3
+Suggestion by Guide:
+1. Bypass Android noise suppression on microphone input.
+2. Handle minor clock drift between devices.
+3. Restrict device resets to Admin only.
+
+Row 4
+compliance by the students on the suggestions given:
+1. Used UNPROCESSED audio source with fallback.
+2. Added sliding-window HMAC verification (-1, 0, +1).
+3. Built Admin-only device reset with audit logs.
+
+
+SECTION 4
+--------------------------------------------------------------------------------
+Row 1
+Date: 24/7/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. Node.js REST APIs for auth and sessions.
+2. JWT authentication and role-based access control.
+3. Session close flow and absentee finalization.
+
+Row 3
+Suggestion by Guide:
+-
+
+Row 4
+compliance by the students on the suggestions given:
+-
+
+
+SECTION 5
+--------------------------------------------------------------------------------
+Row 1
+Date: 28/8/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. YuNet face detection and SFace ONNX embeddings.
+2. Cosine similarity matching at 0.60 threshold.
+3. Classroom lighting impact on match scores.
+
+Row 3
+Suggestion by Guide:
+1. Do not auto-reject low-confidence face matches.
+2. Add a teacher review queue for borderline cases.
+3. Support manual marking for faulty microphones.
+
+Row 4
+compliance by the students on the suggestions given:
+1. Routed scores under 0.60 to review queue.
+2. Built side-by-side selfie approval UI for teachers.
+3. Added audited manual attendance fallback.
+
+
+SECTION 6
+--------------------------------------------------------------------------------
+Row 1
+Date: 25/9/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. Jetpack Compose UI for Teacher and Student.
+2. Camera gate locked until token decode.
+3. CameraX capture with ML Kit framing check.
+
+Row 3
+Suggestion by Guide:
+1. Block gallery and file-picker image uploads.
+2. Ensure one centered face before photo capture.
+
+Row 4
+compliance by the students on the suggestions given:
+1. Restricted capture strictly to live CameraX stream.
+2. Enabled capture only after ML Kit validation.
+
+
+SECTION 7
+--------------------------------------------------------------------------------
+Row 1
+Date: 30/10/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. Cloud deployment of backend and face service.
+2. Live classroom testing across Android devices.
+3. User registration and password recovery flows.
+
+Row 3
+Suggestion by Guide:
+1. Handle cloud cold-start delays during sessions.
+2. Add self-service registration and forgot-password screens.
+
+Row 4
+compliance by the students on the suggestions given:
+1. Added keep-warm health pings for backend services.
+2. Implemented registration and password reset flows.
+
+
+SECTION 8
+--------------------------------------------------------------------------------
+Row 1
+Date: 3/12/26
+Guide Sign: 
+
+Row 2
+Topic Discussed:
+1. End-to-end live prototype demonstration.
+2. Final APK release build and unit testing.
+3. Final PPT and project documentation review.
+
+Row 3
+Suggestion by Guide:
+-
+
+Row 4
+compliance by the students on the suggestions given:
+-
