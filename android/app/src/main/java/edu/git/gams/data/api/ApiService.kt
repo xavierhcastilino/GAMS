@@ -6,6 +6,9 @@ import retrofit2.http.*
 
 interface ApiService {
 
+    @GET("api/health")
+    suspend fun getHealth(): Response<SimpleApiResponse>
+
     @GET("api/auth/courses")
     suspend fun getPublicCourses(
         @Query("semester") semester: Int = 7

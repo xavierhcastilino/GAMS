@@ -13,7 +13,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import edu.git.gams.data.api.ApiClient
 import edu.git.gams.data.storage.SessionManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import edu.git.gams.ui.screens.LoginScreen
 import edu.git.gams.ui.screens.StudentScreen
 import edu.git.gams.ui.screens.TeacherScreen
@@ -46,6 +49,12 @@ class MainActivity : ComponentActivity() {
                 ) {
                     var currentRole by remember { mutableStateOf(sessionManager.getRole()) }
                     var isLoggedIn by remember { mutableStateOf(sessionManager.isLoggedIn()) }
+
+                    LaunchedEffect(Unit) {
+                        withContext(Dispatchers.IO) {
+                            ApiClient.warmUpServices()
+                        }
+                    }
 
                     if (!isLoggedIn || (currentRole != "teacher" && currentRole != "student")) {
                         if (isLoggedIn) sessionManager.clear()

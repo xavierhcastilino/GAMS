@@ -37,6 +37,11 @@ import edu.git.gams.camera.captureAndProcessSelfie
 import edu.git.gams.data.api.ApiClient
 import edu.git.gams.data.model.*
 import edu.git.gams.data.storage.SessionManager
+import edu.git.gams.ui.components.LogoutDecision
+import edu.git.gams.ui.components.LogoutGuardDialog
+import edu.git.gams.ui.components.StudentLogoutAction
+import edu.git.gams.ui.components.StudentLogoutCheckInput
+import edu.git.gams.ui.components.evaluateStudentLogout
 import edu.git.gams.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -86,11 +91,13 @@ fun StudentScreen(
     // Camera Gate State
     var faceStatus by remember { mutableStateOf<FaceStatus>(FaceStatus.NoFace) }
     var imageCaptureInstance by remember { mutableStateOf<ImageCapture?>(null) }
+    var isCapturingSelfie by remember { mutableStateOf(false) }
 
     // Submission Result State
     var attendanceResultStatus by remember { mutableStateOf<String?>(null) }
     var attendanceMessage by remember { mutableStateOf<String?>(null) }
     var matchScore by remember { mutableStateOf<Float?>(null) }
+    var logoutDecision by remember { mutableStateOf<LogoutDecision<StudentLogoutAction>?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { receiver.stopListening() }
@@ -196,7 +203,11 @@ fun StudentScreen(
         }
     }
 
-    BackHandler(enabled = currentStep != StudentFlowStep.DASHBOARD) {
+    BackHandler(enabled = logoutDecision != null || currentStep != StudentFlowStep.DASHBOARD) {
+        if (logoutDecision != null) {
+            logoutDecision = null
+            return@BackHandler
+        }
         when (currentStep) {
             StudentFlowStep.SUBJECT_HISTORY -> currentStep = StudentFlowStep.DASHBOARD
             StudentFlowStep.LISTEN_ULTRASONIC -> {
@@ -204,8 +215,10 @@ fun StudentScreen(
                 currentStep = StudentFlowStep.DASHBOARD
             }
             StudentFlowStep.CAMERA_GATE -> {
-                decodedToken = null
-                currentStep = StudentFlowStep.DASHBOARD
+                if (!isCapturingSelfie) {
+                    decodedToken = null
+                    currentStep = StudentFlowStep.DASHBOARD
+                }
             }
             StudentFlowStep.SUBMITTING -> { /* Wait for submission */ }
             StudentFlowStep.RESULT -> {
@@ -277,9 +290,26 @@ fun StudentScreen(
 
                     IconButton(
                         onClick = {
-                            receiver.stopListening()
-                            sessionManager.clear()
-                            onLogout()
+                            val liveUnmarked = dashboard?.courses
+                                ?.filter { it.activeSession != null && !it.alreadyMarked }
+                                ?.map { it.course.code }
+                                ?: emptyList()
+                            val pendingReviews = dashboard?.courses
+                                ?.filter { it.alreadyMarked && it.attendanceStatus == "review" }
+                                ?.map { it.course.code }
+                                ?: emptyList()
+                            logoutDecision = evaluateStudentLogout(
+                                StudentLogoutCheckInput(
+                                    currentStep = currentStep,
+                                    isCapturingSelfie = isCapturingSelfie,
+                                    listenError = listenError,
+                                    activeCourseCode = selectedSession?.course?.code,
+                                    attendanceResultStatus = attendanceResultStatus,
+                                    liveUnmarkedCourseCodes = liveUnmarked,
+                                    pendingReviewCourseCodes = pendingReviews,
+                                    studentName = sessionManager.getUserName() ?: "Student"
+                                )
+                            )
                         },
                         modifier = Modifier
                             .size(38.dp)
@@ -612,14 +642,17 @@ fun StudentScreen(
 
                             Button(
                                 onClick = {
+                                    if (isCapturingSelfie) return@Button
                                     val capture = imageCaptureInstance ?: return@Button
                                     val validTok = decodedToken ?: return@Button
                                     val sId = selectedSession?.id ?: return@Button
 
+                                    isCapturingSelfie = true
                                     captureAndProcessSelfie(
                                         imageCapture = capture,
                                         context = context,
                                         onSuccess = { b64 ->
+                                            isCapturingSelfie = false
                                             currentStep = StudentFlowStep.SUBMITTING
                                             coroutineScope.launch {
                                                 try {
@@ -652,13 +685,14 @@ fun StudentScreen(
                                             }
                                         },
                                         onError = { err ->
+                                            isCapturingSelfie = false
                                             attendanceResultStatus = "error"
                                             attendanceMessage = "Camera capture failed: $err"
                                             currentStep = StudentFlowStep.RESULT
                                         }
                                     )
                                 },
-                                enabled = faceStatus is FaceStatus.Ready && !decodedToken.isNullOrBlank(),
+                                enabled = !isCapturingSelfie && faceStatus is FaceStatus.Ready && !decodedToken.isNullOrBlank(),
                                 shape = RoundedCornerShape(18.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ButtonPrimary,
@@ -775,6 +809,29 @@ fun StudentScreen(
                     }
                 }
             }
+        }
+
+        logoutDecision?.let { decision ->
+            LogoutGuardDialog(
+                decision = decision,
+                onDismiss = { logoutDecision = null },
+                onBlockedAction = { action ->
+                    logoutDecision = null
+                    if (action == StudentLogoutAction.ABORT_TO_DASHBOARD) {
+                        receiver.stopListening()
+                        decodedToken = null
+                        listenError = null
+                        currentStep = StudentFlowStep.DASHBOARD
+                        fetchDashboard()
+                    }
+                },
+                onConfirmLogout = {
+                    logoutDecision = null
+                    receiver.stopListening()
+                    sessionManager.clear()
+                    onLogout()
+                }
+            )
         }
     }
 }

@@ -8,6 +8,7 @@ const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { getCurrentToken } = require('../utils/token');
+const { warmFaceService } = require('../utils/faceService');
 
 /**
  * Build Present / Review / Absent rosters strictly from students explicitly enrolled in the course.
@@ -84,6 +85,7 @@ router.get('/teacher/courses', authenticate, requireRole('teacher', 'admin'), as
       enrolledCount: Array.isArray(c.studentIds) ? c.studentIds.length : 0,
     }));
     res.json({ success: true, courses: mapped });
+    if (mapped.length > 0) warmFaceService();
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -251,6 +253,7 @@ router.post('/start', authenticate, requireRole('teacher', 'admin'), async (req,
       currentToken: tokenInfo.token,
       remainingSeconds: tokenInfo.remainingSeconds,
     });
+    warmFaceService();
   } catch (err) {
     console.error('Session start error:', err);
     res.status(500).json({ success: false, message: err.message });
@@ -460,6 +463,9 @@ router.get('/student/dashboard', authenticate, requireRole('student'), async (re
       division,
       courses: coursesData,
     });
+    if (coursesData.some((c) => c.activeSession)) {
+      warmFaceService();
+    }
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

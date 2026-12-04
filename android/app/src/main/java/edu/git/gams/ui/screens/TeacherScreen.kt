@@ -42,6 +42,11 @@ import edu.git.gams.audio.UltrasonicTransmitter
 import edu.git.gams.data.api.ApiClient
 import edu.git.gams.data.model.*
 import edu.git.gams.data.storage.SessionManager
+import edu.git.gams.ui.components.LogoutDecision
+import edu.git.gams.ui.components.LogoutGuardDialog
+import edu.git.gams.ui.components.TeacherLogoutAction
+import edu.git.gams.ui.components.TeacherLogoutCheckInput
+import edu.git.gams.ui.components.evaluateTeacherLogout
 import edu.git.gams.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -117,6 +122,9 @@ fun TeacherScreen(
     var isSubmittingManual by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
     var showTokenDebug by remember { mutableStateOf(false) }
+    var isCheckingCurrentSession by remember { mutableStateOf(true) }
+    var isSubmittingReview by remember { mutableStateOf(false) }
+    var logoutDecision by remember { mutableStateOf<LogoutDecision<TeacherLogoutAction>?>(null) }
 
     suspend fun refreshSessionDetails(sessionId: String) {
         try {
@@ -185,7 +193,10 @@ fun TeacherScreen(
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } finally {
+            isCheckingCurrentSession = false
+        }
     }
 
     // Poll live session stats during BROADCASTING and WRAP_UP
@@ -270,6 +281,8 @@ fun TeacherScreen(
 
     fun handleReviewDecision(item: ReviewItemDto, decision: String) {
         val sId = activeSessionId ?: return
+        if (isSubmittingReview) return
+        isSubmittingReview = true
         coroutineScope.launch {
             try {
                 val res = ApiClient.service.submitReviewDecision(
@@ -287,11 +300,25 @@ fun TeacherScreen(
                 }
             } catch (e: Exception) {
                 Toast.makeText(context, "Review failed: ${e.message}", Toast.LENGTH_SHORT).show()
+            } finally {
+                isSubmittingReview = false
             }
         }
     }
 
-    val shouldHandleBack = showStopConfirmDialog ||
+    fun openHistorySession(item: TeacherHistoryItemDto) {
+        activeSessionId = item.id
+        division = item.division
+        viewMode = when (item.status) {
+            "active" -> TeacherViewMode.BROADCASTING
+            "reviewing" -> TeacherViewMode.WRAP_UP
+            else -> TeacherViewMode.HISTORY_EDIT
+        }
+        coroutineScope.launch { refreshSessionDetails(item.id) }
+    }
+
+    val shouldHandleBack = logoutDecision != null ||
+        showStopConfirmDialog ||
         manualTarget != null ||
         viewMode != TeacherViewMode.HOME ||
         homeTab != TeacherHomeTab.SUBJECTS ||
@@ -299,6 +326,7 @@ fun TeacherScreen(
 
     BackHandler(enabled = shouldHandleBack) {
         when {
+            logoutDecision != null -> logoutDecision = null
             showStopConfirmDialog -> showStopConfirmDialog = false
             manualTarget != null -> if (!isSubmittingManual) manualTarget = null
             viewMode == TeacherViewMode.HISTORY_EDIT -> {
@@ -357,9 +385,26 @@ fun TeacherScreen(
                     },
                     actions = {
                         IconButton(onClick = {
-                            transmitter.stop()
-                            sessionManager.clear()
-                            onLogout()
+                            val pendingClass = historySessions.firstOrNull {
+                                it.status == "reviewing" || it.status == "active"
+                            }
+                            logoutDecision = evaluateTeacherLogout(
+                                TeacherLogoutCheckInput(
+                                    isLoadingHome = isLoadingHome,
+                                    isCheckingCurrentSession = isCheckingCurrentSession,
+                                    isStarting = isStarting,
+                                    isFinalizing = isFinalizing,
+                                    isSubmittingManual = isSubmittingManual,
+                                    isSubmittingReview = isSubmittingReview,
+                                    viewMode = viewMode,
+                                    activeSessionId = activeSessionId,
+                                    activeSessionCode = activeSessionInfo?.course?.code ?: selectedCourse?.code,
+                                    activeDivision = division,
+                                    pendingReviewsCount = reviewsQueue.size,
+                                    unfinalizedHistorySession = pendingClass,
+                                    teacherName = sessionManager.getUserName() ?: "Teacher"
+                                )
+                            )
                         }) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout", tint = TextSecondary)
                         }
@@ -628,16 +673,7 @@ fun TeacherScreen(
                                             border = BorderStroke(1.dp, CardBorder),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable {
-                                                    activeSessionId = item.id
-                                                    division = item.division
-                                                    viewMode = if (item.status == "reviewing") {
-                                                        TeacherViewMode.WRAP_UP
-                                                    } else {
-                                                        TeacherViewMode.HISTORY_EDIT
-                                                    }
-                                                    coroutineScope.launch { refreshSessionDetails(item.id) }
-                                                }
+                                                .clickable { openHistorySession(item) }
                                         ) {
                                             Row(
                                                 modifier = Modifier.padding(16.dp),
@@ -1301,10 +1337,35 @@ fun TeacherScreen(
                         Text("Stop & Review", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 },
-                dismissButton = {
+                    dismissButton = {
                     TextButton(onClick = { showStopConfirmDialog = false }) {
                         Text("Keep Broadcasting", color = TextSecondary)
                     }
+                }
+            )
+        }
+
+        logoutDecision?.let { decision ->
+            LogoutGuardDialog(
+                decision = decision,
+                onDismiss = { logoutDecision = null },
+                onBlockedAction = { action ->
+                    logoutDecision = null
+                    when (action) {
+                        TeacherLogoutAction.STOP_AND_REVIEW -> handleStopBroadcastEarly()
+                        TeacherLogoutAction.OPEN_UNFINALIZED -> {
+                            historySessions
+                                .firstOrNull { it.status == "reviewing" || it.status == "active" }
+                                ?.let { openHistorySession(it) }
+                        }
+                        TeacherLogoutAction.NONE -> {}
+                    }
+                },
+                onConfirmLogout = {
+                    logoutDecision = null
+                    transmitter.stop()
+                    sessionManager.clear()
+                    onLogout()
                 }
             )
         }

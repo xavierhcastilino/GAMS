@@ -9,6 +9,7 @@ const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const { authenticate, requireRole, createRateLimiter } = require('../middleware/auth');
 const { verifyToken } = require('../utils/token');
+const { getFaceServiceUrl } = require('../utils/faceService');
 
 const markLimiter = createRateLimiter({
   windowMs: 5 * 60 * 1000,
@@ -23,11 +24,7 @@ const upload = multer({
 });
 
 const MATCH_THRESHOLD = parseFloat(process.env.MATCH_THRESHOLD || '0.363');
-let rawFaceUrl = process.env.FACE_SERVICE_URL || 'http://127.0.0.1:8000';
-if (!rawFaceUrl.startsWith('http://') && !rawFaceUrl.startsWith('https://')) {
-  rawFaceUrl = `http://${rawFaceUrl}`;
-}
-const FACE_SERVICE_URL = rawFaceUrl;
+const FACE_SERVICE_URL = getFaceServiceUrl();
 
 /**
  * POST /api/attendance/mark

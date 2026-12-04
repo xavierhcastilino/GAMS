@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const connectDB = require('./config/db');
+const { getFaceServiceUrl, warmFaceService } = require('./utils/faceService');
 
 const authRoutes = require('./routes/auth');
 const sessionRoutes = require('./routes/sessions');
@@ -45,8 +46,9 @@ app.get('/', (req, res) => {
   });
 });
 
-// Health check endpoint
+// Health check endpoint (also asynchronously triggers face-service warmup if cold)
 app.get('/api/health', (req, res) => {
+  warmFaceService();
   res.json({
     status: 'healthy',
     system: 'GAMS Proximity Attendance Backend',
@@ -57,10 +59,7 @@ app.get('/api/health', (req, res) => {
 // Combined backend + face-service health check
 app.get('/api/health/services', async (req, res) => {
   const axios = require('axios');
-  let rawFaceUrl = process.env.FACE_SERVICE_URL || 'http://127.0.0.1:8000';
-  if (!rawFaceUrl.startsWith('http://') && !rawFaceUrl.startsWith('https://')) {
-    rawFaceUrl = `http://${rawFaceUrl}`;
-  }
+  const rawFaceUrl = getFaceServiceUrl();
   try {
     const faceRes = await axios.get(`${rawFaceUrl}/health`, { timeout: 45000 });
     res.json({
@@ -214,5 +213,6 @@ connectDB().then(() => {
     console.log(`🚀 GAMS Node.js Backend listening on port ${PORT}`);
     console.log(`📡 Local URL: http://localhost:${PORT}/api/health`);
     console.log(`===============================================`);
+    warmFaceService({ force: true });
   });
 });
