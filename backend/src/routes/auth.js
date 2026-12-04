@@ -43,7 +43,7 @@ router.get('/courses', async (req, res) => {
   try {
     const semester = parseInt(req.query.semester, 10) || 7;
     const courses = await Course.find({ semester })
-      .select('_id code name department semester divisions')
+      .select('_id code name department semester divisions totalAssignedSessions')
       .sort({ code: 1 });
     res.json({ success: true, courses });
   } catch (err) {

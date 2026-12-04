@@ -28,6 +28,12 @@ const courseSchema = new mongoose.Schema(
       type: [String],
       default: ['A'],
     },
+    totalAssignedSessions: {
+      type: Number,
+      required: true,
+      default: 40,
+      min: 1,
+    },
     teacherIds: [
       {
         type: mongoose.Schema.Types.ObjectId,

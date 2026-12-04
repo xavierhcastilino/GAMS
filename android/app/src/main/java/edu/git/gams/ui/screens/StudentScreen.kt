@@ -253,11 +253,11 @@ fun StudentScreen(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .background(SegmentActive, RoundedCornerShape(12.dp))
-                            .border(1.dp, CardBorder, RoundedCornerShape(12.dp)),
+                            .background(DustyPurple.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                            .border(1.dp, DustyPurpleSoft.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.School, contentDescription = null, tint = BrandBlue, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.School, contentDescription = null, tint = AccentGold, modifier = Modifier.size(22.dp))
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
@@ -436,7 +436,7 @@ fun StudentScreen(
                                         val isReview = h.status == "review"
                                         val badgeColor = when {
                                             isPresentStatus -> SuccessGreen
-                                            isReview -> Color(0xFFFFB300)
+                                            isReview -> AccentGold
                                             else -> ErrorRed
                                         }
                                         Card(
@@ -519,16 +519,16 @@ fun StudentScreen(
                                         Box(
                                             modifier = Modifier
                                                 .size(pulseSize.dp)
-                                                .background(BrandBlue.copy(alpha = 0.18f), CircleShape)
+                                                .background(DustyPurple.copy(alpha = 0.24f), CircleShape)
                                         )
                                         Box(
                                             modifier = Modifier
                                                 .size(68.dp)
-                                                .background(SegmentActive, CircleShape)
-                                                .border(1.5.dp, BrandAccent, CircleShape),
+                                                .background(DustyPurple, CircleShape)
+                                                .border(1.5.dp, DustyPurpleSoft, CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Default.Mic, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(32.dp))
+                                            Icon(Icons.Default.Mic, contentDescription = null, tint = AccentGold, modifier = Modifier.size(32.dp))
                                         }
                                     }
 
@@ -559,7 +559,7 @@ fun StudentScreen(
                                         text = "${listenCountdown}s remaining",
                                         fontSize = 24.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = if (listenCountdown <= 5) ErrorRed else BrandAccent
+                                        color = if (listenCountdown <= 5) ErrorRed else AccentGold
                                     )
 
                                     if (listenError != null) {
@@ -621,9 +621,9 @@ fun StudentScreen(
                                 )
 
                                 val (badgeText, badgeBg, badgeTextColor) = when (faceStatus) {
-                                    is FaceStatus.Ready -> Triple("✓ Face Centered & Ready", SuccessGreen, Color.White)
-                                    is FaceStatus.OffCenter -> Triple("Move face into center", Color(0xFFFFB300), Color.Black)
-                                    is FaceStatus.MultipleFaces -> Triple("Only 1 face permitted", ErrorRed, Color.White)
+                                    is FaceStatus.Ready -> Triple("✓ Face Centered & Ready", SuccessGreen, TextPrimary)
+                                    is FaceStatus.OffCenter -> Triple("Move face into center", AccentGold, OnGold)
+                                    is FaceStatus.MultipleFaces -> Triple("Only 1 face permitted", ErrorRed, TextPrimary)
                                     is FaceStatus.NoFace -> Triple("Align face within circle", InputSurface, TextPrimary)
                                 }
 
@@ -640,6 +640,7 @@ fun StudentScreen(
 
                             Spacer(modifier = Modifier.height(14.dp))
 
+                            val captureEnabled = !isCapturingSelfie && faceStatus is FaceStatus.Ready && !decodedToken.isNullOrBlank()
                             Button(
                                 onClick = {
                                     if (isCapturingSelfie) return@Button
@@ -692,17 +693,18 @@ fun StudentScreen(
                                         }
                                     )
                                 },
-                                enabled = !isCapturingSelfie && faceStatus is FaceStatus.Ready && !decodedToken.isNullOrBlank(),
+                                enabled = captureEnabled,
                                 shape = RoundedCornerShape(18.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = ButtonPrimary,
+                                    containerColor = AccentGold,
                                     disabledContainerColor = ButtonPrimaryDisabled
                                 ),
                                 modifier = Modifier.fillMaxWidth().height(50.dp)
                             ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = null, tint = TextPrimary)
+                                val capTextColor = if (captureEnabled) OnGold else TextSecondary
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, tint = capTextColor)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Capture Live Selfie", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                Text("Capture Live Selfie", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = capTextColor)
                             }
                         }
                     }
@@ -753,7 +755,7 @@ fun StudentScreen(
                                         "approved" -> Triple(Icons.Default.CheckCircle, SuccessGreen, "Approved by Teacher!")
                                         "manual" -> Triple(Icons.Default.CheckCircle, SuccessGreen, "Marked Present!")
                                         "rejected" -> Triple(Icons.Default.Cancel, ErrorRed, "Marked Absent")
-                                        "review" -> Triple(Icons.Default.Schedule, Color(0xFFFFB300), "Queued for Review")
+                                        "review" -> Triple(Icons.Default.Schedule, AccentGold, "Queued for Review")
                                         else -> Triple(Icons.Default.Error, ErrorRed, "Submission Failed")
                                     }
 
@@ -887,7 +889,7 @@ private fun StudentSubjectCard(
                     text = "${item.attendedClasses}/${item.totalClasses} (${item.percentage}%)",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (item.totalClasses > 0 && item.percentage < 75) Color(0xFFFFB300) else TextPrimary
+                    color = if (item.totalClasses > 0 && item.percentage < 75) AccentGold else TextPrimary
                 )
             }
 
@@ -906,7 +908,7 @@ private fun StudentSubjectCard(
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(4.dp)),
-                color = if (item.totalClasses > 0 && item.percentage < 75) Color(0xFFFFB300) else SuccessGreen,
+                color = if (item.totalClasses > 0 && item.percentage < 75) AccentGold else SuccessGreen,
                 trackColor = SegmentTrack
             )
 
@@ -916,7 +918,7 @@ private fun StudentSubjectCard(
                     val st = item.attendanceStatus?.lowercase()
                     val stColor = when (st) {
                         "present", "approved", "manual" -> SuccessGreen
-                        "review" -> Color(0xFFFFB300)
+                        "review" -> AccentGold
                         else -> ErrorRed
                     }
                     Surface(
@@ -937,12 +939,12 @@ private fun StudentSubjectCard(
                     Button(
                         onClick = onMarkAttendanceClick,
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold),
                         modifier = Modifier.fillMaxWidth().height(44.dp)
                     ) {
-                        Icon(Icons.Default.Hearing, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Hearing, contentDescription = null, tint = OnGold, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Mark Attendance", fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text("Mark Attendance", fontWeight = FontWeight.Bold, color = OnGold)
                     }
                 }
             } else if (item.latestSession != null) {
@@ -950,7 +952,7 @@ private fun StudentSubjectCard(
                 val latestStatus = item.latestSession.status.lowercase()
                 val latestColor = when (latestStatus) {
                     "present", "approved", "manual" -> SuccessGreen
-                    "review", "pending" -> Color(0xFFFFB300)
+                    "review", "pending" -> AccentGold
                     else -> ErrorRed
                 }
                 Row(

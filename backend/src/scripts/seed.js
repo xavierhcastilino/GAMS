@@ -98,6 +98,7 @@ async function seedDatabase() {
       department: 'CSE',
       semester: 7,
       divisions: ['A', 'B'],
+      totalAssignedSessions: 45,
       teacherIds: [teacher._id],
       studentIds: [s1._id, s2._id, s3._id, s4._id],
     });
@@ -108,6 +109,7 @@ async function seedDatabase() {
       department: 'CSE',
       semester: 7,
       divisions: ['A', 'B'],
+      totalAssignedSessions: 40,
       teacherIds: [teacher._id],
       studentIds: [s1._id, s2._id, s3._id, s4._id],
     });
@@ -118,6 +120,7 @@ async function seedDatabase() {
       department: 'CSE',
       semester: 7,
       divisions: ['A'],
+      totalAssignedSessions: 36,
       teacherIds: [teacher._id],
       studentIds: [s1._id, s3._id],
     });
@@ -128,6 +131,7 @@ async function seedDatabase() {
       department: 'CSE',
       divisions: ['A'],
       semester: 7,
+      totalAssignedSessions: 30,
       teacherIds: [teacher._id],
       studentIds: [s2._id, s4._id],
     });

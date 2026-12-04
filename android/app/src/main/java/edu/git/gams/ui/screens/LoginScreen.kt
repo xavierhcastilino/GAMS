@@ -304,18 +304,26 @@ fun LoginScreen(
         ) {
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Rotated Diamond Accent Mark
-            Canvas(modifier = Modifier.size(34.dp)) {
-                val strokePx = 3.5.dp.toPx()
-                val rectSize = size.minDimension * 0.58f
+            // Nocturne Signature Diamond Emblem (Dusty Purple frame + Gold core)
+            Canvas(modifier = Modifier.size(38.dp)) {
+                val strokePx = 3.dp.toPx()
+                val rectSize = size.minDimension * 0.62f
                 val offsetVal = (size.minDimension - rectSize) / 2f
+                val coreSize = size.minDimension * 0.22f
+                val coreOffset = (size.minDimension - coreSize) / 2f
                 rotate(45f) {
                     drawRoundRect(
-                        color = BrandAccent,
+                        color = DustyPurpleSoft,
                         topLeft = Offset(offsetVal, offsetVal),
                         size = Size(rectSize, rectSize),
                         cornerRadius = CornerRadius(4.dp.toPx()),
                         style = Stroke(width = strokePx)
+                    )
+                    drawRoundRect(
+                        color = AccentGold,
+                        topLeft = Offset(coreOffset, coreOffset),
+                        size = Size(coreSize, coreSize),
+                        cornerRadius = CornerRadius(2.dp.toPx())
                     )
                 }
             }
@@ -417,15 +425,21 @@ fun LoginScreen(
                                 enabled = !isLoading && collegeId.isNotBlank() && password.isNotBlank(),
                                 shape = RoundedCornerShape(18.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = ButtonPrimary,
+                                    containerColor = AccentGold,
                                     disabledContainerColor = ButtonPrimaryDisabled
                                 ),
                                 modifier = Modifier.fillMaxWidth().height(50.dp)
                             ) {
+                                val ctaEnabled = !isLoading && collegeId.isNotBlank() && password.isNotBlank()
                                 if (isLoading) {
                                     CircularProgressIndicator(color = TextPrimary, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
                                 } else {
-                                    Text("Let's go", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                                    Text(
+                                        text = "Let's go",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (ctaEnabled) OnGold else TextSecondary
+                                    )
                                 }
                             }
                         }
@@ -514,7 +528,7 @@ fun LoginScreen(
                                                 .padding(vertical = 8.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text("Div $div", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = if (selected) Color.White else TextSecondary)
+                                            Text("Div $div", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = if (selected) TextPrimary else TextSecondary)
                                         }
                                     }
                                 }
@@ -585,7 +599,10 @@ fun LoginScreen(
                                 onClick = { performRegister() },
                                 enabled = !isLoading,
                                 shape = RoundedCornerShape(18.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ButtonPrimary,
+                                    disabledContainerColor = ButtonPrimaryDisabled
+                                ),
                                 modifier = Modifier.fillMaxWidth().height(50.dp)
                             ) {
                                 if (isLoading) {

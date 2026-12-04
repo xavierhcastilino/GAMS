@@ -38,7 +38,11 @@ interface ApiService {
 
     @GET("api/sessions/teacher/history")
     suspend fun getTeacherHistory(
-        @Header("Authorization") token: String
+        @Header("Authorization") token: String,
+        @Query("courseId") courseId: String? = null,
+        @Query("division") division: String? = null,
+        @Query("date") date: String? = null,
+        @Query("tzOffsetMinutes") tzOffsetMinutes: Int? = null
     ): Response<TeacherHistoryResponse>
 
     @POST("api/sessions/start")

@@ -13,41 +13,29 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 private val DarkColorScheme = darkColorScheme(
-    primary = BrandBlue,
+    primary = DustyPurple,
     onPrimary = TextPrimary,
-    primaryContainer = ButtonPrimary,
+    primaryContainer = DustyPurplePressed,
     onPrimaryContainer = TextPrimary,
-    secondary = BrandAccent,
-    onSecondary = TextPrimary,
-    background = BackgroundTop,
+    secondary = AccentGold,
+    onSecondary = OnGold,
+    tertiary = DustyPurpleSoft,
+    onTertiary = OnGold,
+    background = BackgroundMid,
     onBackground = TextPrimary,
     surface = CardSurface,
     onSurface = TextPrimary,
     surfaceVariant = InputSurface,
     onSurfaceVariant = TextSecondary,
-    outline = CardBorder
-)
-
-private val LightColorScheme = darkColorScheme(
-    primary = BrandBlue,
-    onPrimary = TextPrimary,
-    primaryContainer = ButtonPrimary,
-    onPrimaryContainer = TextPrimary,
-    secondary = BrandAccent,
-    onSecondary = TextPrimary,
-    background = BackgroundTop,
-    onBackground = TextPrimary,
-    surface = CardSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = InputSurface,
-    onSurfaceVariant = TextSecondary,
-    outline = CardBorder
+    outline = CardBorder,
+    error = ErrorRed,
+    onError = TextPrimary
 )
 
 @Composable
 fun GAMSTheme(
-    darkTheme: Boolean = true, // GAMS dark midnight aesthetic
-    dynamicColor: Boolean = false, // Keep custom curated branding
+    darkTheme: Boolean = true, // Matte Charcoal + Dusty Purple + Gold theme
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {

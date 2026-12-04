@@ -17,6 +17,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import edu.git.gams.ui.theme.AccentGold
+import edu.git.gams.ui.theme.DustyPurpleSoft
+import edu.git.gams.ui.theme.SuccessGreen
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
@@ -88,9 +91,9 @@ fun CameraXPreview(
     // Visual face guide overlay circle
     Canvas(modifier = modifier) {
         val strokeColor = when (faceStatus) {
-            is FaceStatus.Ready -> Color(0xFF00E676)
-            is FaceStatus.OffCenter -> Color(0xFFFFD600)
-            else -> Color(0xFF9E9E9E)
+            is FaceStatus.Ready -> SuccessGreen
+            is FaceStatus.OffCenter -> AccentGold
+            else -> DustyPurpleSoft
         }
 
         val radius = size.minDimension * 0.38f

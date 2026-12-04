@@ -230,7 +230,7 @@ fun <A> LogoutGuardDialog(
     onBlockedAction: (A) -> Unit,
     onConfirmLogout: () -> Unit
 ) {
-    val amber = Color(0xFFFFB300)
+    val amber = AccentGold
     when (decision) {
         is LogoutDecision.Blocked -> {
             AlertDialog(
@@ -269,7 +269,7 @@ fun <A> LogoutGuardDialog(
                             colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(decision.actionLabel, color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(decision.actionLabel, color = TextPrimary, fontWeight = FontWeight.Bold)
                         }
                     } else {
                         Button(
@@ -277,7 +277,7 @@ fun <A> LogoutGuardDialog(
                             colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text(decision.dismissLabel, color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(decision.dismissLabel, color = TextPrimary, fontWeight = FontWeight.Bold)
                         }
                     }
                 },
@@ -359,7 +359,7 @@ fun <A> LogoutGuardDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = ErrorRed),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text(decision.confirmLabel, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(decision.confirmLabel, color = TextPrimary, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {

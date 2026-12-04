@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Session = require('../models/Session');
 const Attendance = require('../models/Attendance');
 const Course = require('../models/Course');
@@ -75,15 +76,45 @@ async function buildSessionRoster(session, course) {
 router.get('/teacher/courses', authenticate, requireRole('teacher', 'admin'), async (req, res) => {
   try {
     const courses = await Course.find({ teacherIds: req.user._id }).sort({ semester: 1, code: 1 });
-    const mapped = courses.map((c) => ({
-      _id: c._id,
-      code: c.code,
-      name: c.name,
-      department: c.department,
-      semester: c.semester,
-      divisions: c.divisions && c.divisions.length > 0 ? c.divisions : ['A'],
-      enrolledCount: Array.isArray(c.studentIds) ? c.studentIds.length : 0,
-    }));
+    const courseIds = courses.map((c) => c._id);
+
+    const sessionCounts = courseIds.length > 0
+      ? await Session.aggregate([
+          {
+            $match: {
+              courseId: { $in: courseIds },
+              teacherId: req.user._id,
+              status: { $in: ['active', 'reviewing', 'closed'] },
+            },
+          },
+          { $group: { _id: '$courseId', count: { $sum: 1 } } },
+        ])
+      : [];
+
+    const takenMap = new Map();
+    for (const row of sessionCounts) {
+      takenMap.set(row._id.toString(), row.count);
+    }
+
+    const mapped = courses.map((c) => {
+      const totalAssigned = Number.isFinite(c.totalAssignedSessions) && c.totalAssignedSessions > 0
+        ? c.totalAssignedSessions
+        : 40;
+      const sessionsTaken = takenMap.get(c._id.toString()) || 0;
+      const sessionsRemaining = Math.max(0, totalAssigned - sessionsTaken);
+      return {
+        _id: c._id,
+        code: c.code,
+        name: c.name,
+        department: c.department,
+        semester: c.semester,
+        divisions: c.divisions && c.divisions.length > 0 ? c.divisions : ['A'],
+        enrolledCount: Array.isArray(c.studentIds) ? c.studentIds.length : 0,
+        totalAssignedSessions: totalAssigned,
+        sessionsTaken,
+        sessionsRemaining,
+      };
+    });
     res.json({ success: true, courses: mapped });
     if (mapped.length > 0) warmFaceService();
   } catch (err) {
@@ -115,47 +146,156 @@ router.get('/teacher/current', authenticate, requireRole('teacher', 'admin'), as
 });
 
 /**
+ * Build UTC [start, end) range for a YYYY-MM-DD calendar date in client's timezone.
+ */
+function buildDateRange(dateStr, tzOffsetMinutesRaw) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const utcMidnight = Date.UTC(year, month - 1, day);
+  const probe = new Date(utcMidnight);
+  if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) {
+    return null;
+  }
+
+  let tzOffset = parseInt(tzOffsetMinutesRaw, 10);
+  if (Number.isNaN(tzOffset)) tzOffset = 0;
+  tzOffset = Math.max(-840, Math.min(840, tzOffset));
+
+  const start = new Date(utcMidnight - tzOffset * 60 * 1000);
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  return { start, end };
+}
+
+/**
  * GET /api/sessions/teacher/history
- * List past sessions for the teacher so they can inspect or manually edit attendance later.
+ * Filtered list of past sessions for the teacher (search by subject, division, and date).
  */
 router.get('/teacher/history', authenticate, requireRole('teacher', 'admin'), async (req, res) => {
   try {
-    const sessions = await Session.find({
+    const { courseId, division, date, tzOffsetMinutes } = req.query;
+    const query = {
       teacherId: req.user._id,
       status: { $in: ['closed', 'reviewing'] },
-    })
-      .populate('courseId', 'code name semester studentIds')
-      .sort({ startTime: -1 })
-      .limit(40);
+    };
 
-    const history = await Promise.all(
-      sessions.map(async (s) => {
-        const course = s.courseId;
-        const roster = await buildSessionRoster(s, course);
-        return {
-          id: s._id,
-          course: course
-            ? {
-                _id: course._id,
-                code: course.code,
-                name: course.name,
-                department: course.department || 'CSE',
-                semester: course.semester,
-              }
-            : null,
-          semester: s.semester,
-          division: s.division,
-          period: s.period,
-          status: s.status,
-          startTime: s.startTime,
-          endTime: s.endTime,
-          presentCount: roster.presentList.length,
-          reviewCount: roster.reviewList.length,
-          absentCount: roster.absentList.length,
-          totalCount: roster.enrolledStudents.length,
-        };
-      })
-    );
+    if (courseId && courseId.toString().trim()) {
+      const cleanCourseId = courseId.toString().trim();
+      if (!mongoose.Types.ObjectId.isValid(cleanCourseId)) {
+        return res.status(400).json({ success: false, message: 'Invalid courseId filter.' });
+      }
+      query.courseId = new mongoose.Types.ObjectId(cleanCourseId);
+    }
+
+    if (division && division.toString().trim() && division.toString().trim().toUpperCase() !== 'ALL') {
+      query.division = division.toString().trim().toUpperCase();
+    }
+
+    if (date && date.toString().trim()) {
+      const range = buildDateRange(date.toString(), tzOffsetMinutes);
+      if (!range) {
+        return res.status(400).json({ success: false, message: 'Invalid date filter. Use YYYY-MM-DD.' });
+      }
+      query.startTime = { $gte: range.start, $lt: range.end };
+    }
+
+    const sessions = await Session.find(query)
+      .populate('courseId', 'code name department semester studentIds')
+      .sort({ startTime: -1 })
+      .limit(60);
+
+    if (sessions.length === 0) {
+      return res.json({ success: true, sessions: [] });
+    }
+
+    const sessionIds = sessions.map((s) => s._id);
+    const allStudentIds = [];
+    const seenStudentId = new Set();
+    for (const s of sessions) {
+      const ids = (s.courseId && Array.isArray(s.courseId.studentIds)) ? s.courseId.studentIds : [];
+      for (const sid of ids) {
+        const key = sid.toString();
+        if (!seenStudentId.has(key)) {
+          seenStudentId.add(key);
+          allStudentIds.push(sid);
+        }
+      }
+    }
+
+    const [enrolledUsers, attendanceCounts] = await Promise.all([
+      allStudentIds.length > 0
+        ? User.find({ _id: { $in: allStudentIds }, role: 'student' }).select('_id division')
+        : [],
+      Attendance.aggregate([
+        { $match: { sessionId: { $in: sessionIds } } },
+        { $group: { _id: { sessionId: '$sessionId', status: '$status' }, count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const studentDivisionMap = new Map();
+    for (const u of enrolledUsers) {
+      studentDivisionMap.set(u._id.toString(), u.division || 'A');
+    }
+
+    const countsBySession = new Map();
+    for (const row of attendanceCounts) {
+      const sid = row._id.sessionId.toString();
+      if (!countsBySession.has(sid)) {
+        countsBySession.set(sid, { present: 0, review: 0, absent: 0 });
+      }
+      const bucket = countsBySession.get(sid);
+      const st = row._id.status;
+      if (['present', 'approved', 'manual'].includes(st)) {
+        bucket.present += row.count;
+      } else if (st === 'review') {
+        bucket.review += row.count;
+      } else if (['absent', 'rejected'].includes(st)) {
+        bucket.absent += row.count;
+      }
+    }
+
+    const history = sessions.map((s) => {
+      const course = s.courseId;
+      const sid = s._id.toString();
+      const counts = countsBySession.get(sid) || { present: 0, review: 0, absent: 0 };
+
+      let enrolledInDivCount = 0;
+      if (course && Array.isArray(course.studentIds)) {
+        for (const stId of course.studentIds) {
+          if (studentDivisionMap.get(stId.toString()) === s.division) {
+            enrolledInDivCount++;
+          }
+        }
+      }
+
+      const absentCount = Math.max(0, enrolledInDivCount - counts.present - counts.review);
+      return {
+        id: s._id,
+        course: course
+          ? {
+              _id: course._id,
+              code: course.code,
+              name: course.name,
+              department: course.department || 'CSE',
+              semester: course.semester,
+            }
+          : null,
+        semester: s.semester,
+        division: s.division,
+        period: s.period,
+        status: s.status,
+        startTime: s.startTime,
+        endTime: s.endTime,
+        presentCount: counts.present,
+        reviewCount: counts.review,
+        absentCount,
+        totalCount: enrolledInDivCount,
+      };
+    });
 
     res.json({ success: true, sessions: history });
   } catch (err) {
@@ -202,6 +342,22 @@ router.post('/start', authenticate, requireRole('teacher', 'admin'), async (req,
       return res.status(400).json({
         success: false,
         message: `Division ${cleanDiv} is not configured for ${course.code} (allowed: ${allowedDivisions.join(', ')}).`,
+      });
+    }
+
+    const totalAssigned = Number.isFinite(course.totalAssignedSessions) && course.totalAssignedSessions > 0
+      ? course.totalAssignedSessions
+      : 40;
+    const takenCount = await Session.countDocuments({
+      courseId: course._id,
+      teacherId: req.user._id,
+      status: { $in: ['active', 'reviewing', 'closed'] },
+    });
+    if (takenCount >= totalAssigned) {
+      return res.status(400).json({
+        success: false,
+        code: 'SESSION_LIMIT_REACHED',
+        message: `All ${totalAssigned} assigned sessions for ${course.code} have already been completed.`,
       });
     }
 

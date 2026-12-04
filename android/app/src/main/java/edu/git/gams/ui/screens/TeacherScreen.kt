@@ -10,9 +10,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,6 +53,8 @@ import edu.git.gams.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -124,7 +128,17 @@ fun TeacherScreen(
     var showTokenDebug by remember { mutableStateOf(false) }
     var isCheckingCurrentSession by remember { mutableStateOf(true) }
     var isSubmittingReview by remember { mutableStateOf(false) }
+    var unfinalizedCurrentSession by remember { mutableStateOf<TeacherHistoryItemDto?>(null) }
     var logoutDecision by remember { mutableStateOf<LogoutDecision<TeacherLogoutAction>?>(null) }
+
+    // Past Classes Search & Category Filter State
+    var historyCourseFilterId by remember { mutableStateOf<String?>(null) }
+    var historyDivisionFilter by remember { mutableStateOf<String?>(null) }
+    var historyDateFilter by remember { mutableStateOf<String?>(null) }
+    var showHistoryDatePicker by remember { mutableStateOf(false) }
+    var isSearchingHistory by remember { mutableStateOf(false) }
+    var hasSearchedHistory by remember { mutableStateOf(false) }
+    var historySearchError by remember { mutableStateOf<String?>(null) }
 
     suspend fun refreshSessionDetails(sessionId: String) {
         try {
@@ -154,6 +168,61 @@ fun TeacherScreen(
         } catch (_: Exception) {}
     }
 
+    fun searchPastClasses() {
+        isSearchingHistory = true
+        historySearchError = null
+        val tzOffsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
+        coroutineScope.launch {
+            try {
+                val hRes = ApiClient.service.getTeacherHistory(
+                    token = token,
+                    courseId = historyCourseFilterId,
+                    division = historyDivisionFilter,
+                    date = historyDateFilter,
+                    tzOffsetMinutes = tzOffsetMinutes
+                )
+                if (hRes.isSuccessful && hRes.body()?.success == true) {
+                    historySessions = hRes.body()!!.sessions
+                    hasSearchedHistory = true
+                } else {
+                    historySearchError = parseTeacherApiError(hRes)
+                }
+            } catch (e: Exception) {
+                historySearchError = "Search failed: ${e.localizedMessage ?: "Check connection"}"
+            } finally {
+                isSearchingHistory = false
+            }
+        }
+    }
+
+    suspend fun refreshUnfinalizedStatus(): TeacherSessionDto? {
+        return try {
+            val curRes = ApiClient.service.getTeacherCurrentSession(token)
+            if (curRes.isSuccessful && curRes.body()?.success == true) {
+                val s = curRes.body()!!.session
+                unfinalizedCurrentSession = if (s != null && (s.status == "active" || s.status == "reviewing")) {
+                    TeacherHistoryItemDto(
+                        id = s.id,
+                        course = s.courseId,
+                        semester = s.semester,
+                        division = s.division,
+                        period = s.period,
+                        status = s.status,
+                        startTime = s.startTime,
+                        endTime = s.endTime
+                    )
+                } else {
+                    null
+                }
+                s
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun loadHomeData() {
         isLoadingHome = true
         coroutineScope.launch {
@@ -162,10 +231,7 @@ fun TeacherScreen(
                 if (cRes.isSuccessful && cRes.body()?.success == true) {
                     courses = cRes.body()!!.courses
                 }
-                val hRes = ApiClient.service.getTeacherHistory(token)
-                if (hRes.isSuccessful && hRes.body()?.success == true) {
-                    historySessions = hRes.body()!!.sessions
-                }
+                refreshUnfinalizedStatus()
             } catch (_: Exception) {}
             finally {
                 isLoadingHome = false
@@ -177,20 +243,17 @@ fun TeacherScreen(
     LaunchedEffect(Unit) {
         loadHomeData()
         try {
-            val curRes = ApiClient.service.getTeacherCurrentSession(token)
-            if (curRes.isSuccessful && curRes.body()?.success == true) {
-                val s = curRes.body()!!.session
-                if (s != null) {
-                    activeSessionId = s.id
-                    division = s.division
-                    if (s.status == "active") {
-                        sessionRemainingSeconds = computeRemainingSeconds(s.startTime, s.durationSeconds)
-                        viewMode = TeacherViewMode.BROADCASTING
-                        refreshSessionDetails(s.id)
-                    } else if (s.status == "reviewing") {
-                        viewMode = TeacherViewMode.WRAP_UP
-                        refreshSessionDetails(s.id)
-                    }
+            val s = refreshUnfinalizedStatus()
+            if (s != null) {
+                activeSessionId = s.id
+                division = s.division
+                if (s.status == "active") {
+                    sessionRemainingSeconds = computeRemainingSeconds(s.startTime, s.durationSeconds)
+                    viewMode = TeacherViewMode.BROADCASTING
+                    refreshSessionDetails(s.id)
+                } else if (s.status == "reviewing") {
+                    viewMode = TeacherViewMode.WRAP_UP
+                    refreshSessionDetails(s.id)
                 }
             }
         } catch (_: Exception) {
@@ -317,7 +380,19 @@ fun TeacherScreen(
         coroutineScope.launch { refreshSessionDetails(item.id) }
     }
 
-    val shouldHandleBack = logoutDecision != null ||
+    fun exitHistoryEdit() {
+        activeSessionId = null
+        activeSessionInfo = null
+        viewMode = TeacherViewMode.HOME
+        homeTab = TeacherHomeTab.HISTORY
+        loadHomeData()
+        if (hasSearchedHistory) {
+            searchPastClasses()
+        }
+    }
+
+    val shouldHandleBack = showHistoryDatePicker ||
+        logoutDecision != null ||
         showStopConfirmDialog ||
         manualTarget != null ||
         viewMode != TeacherViewMode.HOME ||
@@ -326,16 +401,11 @@ fun TeacherScreen(
 
     BackHandler(enabled = shouldHandleBack) {
         when {
+            showHistoryDatePicker -> showHistoryDatePicker = false
             logoutDecision != null -> logoutDecision = null
             showStopConfirmDialog -> showStopConfirmDialog = false
             manualTarget != null -> if (!isSubmittingManual) manualTarget = null
-            viewMode == TeacherViewMode.HISTORY_EDIT -> {
-                activeSessionId = null
-                activeSessionInfo = null
-                viewMode = TeacherViewMode.HOME
-                homeTab = TeacherHomeTab.HISTORY
-                loadHomeData()
-            }
+            viewMode == TeacherViewMode.HISTORY_EDIT -> exitHistoryEdit()
             viewMode == TeacherViewMode.BROADCASTING -> {
                 showStopConfirmDialog = true
             }
@@ -366,11 +436,11 @@ fun TeacherScreen(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .background(BrandBlue.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
-                                    .border(1.dp, BrandBlue.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                                    .background(DustyPurple.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                                    .border(1.dp, DustyPurpleSoft.copy(alpha = 0.55f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Cast, contentDescription = null, tint = BrandAccent, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Cast, contentDescription = null, tint = AccentGold, modifier = Modifier.size(20.dp))
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
@@ -385,7 +455,7 @@ fun TeacherScreen(
                     },
                     actions = {
                         IconButton(onClick = {
-                            val pendingClass = historySessions.firstOrNull {
+                            val pendingClass = unfinalizedCurrentSession ?: historySessions.firstOrNull {
                                 it.status == "reviewing" || it.status == "active"
                             }
                             logoutDecision = evaluateTeacherLogout(
@@ -444,7 +514,6 @@ fun TeacherScreen(
                                         )
                                         .clickable {
                                             homeTab = tab
-                                            if (tab == TeacherHomeTab.HISTORY) loadHomeData()
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -545,7 +614,57 @@ fun TeacherScreen(
                                                     )
                                                 }
 
+                                                val assigned = course.totalAssignedSessions
+                                                val taken = course.sessionsTaken ?: 0
+                                                val remaining = course.sessionsRemaining ?: if (assigned != null) (assigned - taken).coerceAtLeast(0) else null
+
+                                                if (assigned != null && assigned > 0 && remaining != null) {
+                                                    val quotaRatio = (taken.toFloat() / assigned.toFloat()).coerceIn(0f, 1f)
+                                                    val statusColor = when {
+                                                        remaining <= 0 -> ErrorRed
+                                                        remaining <= 5 -> AccentGold
+                                                        else -> DustyPurpleSoft
+                                                    }
+
+                                                    Spacer(modifier = Modifier.height(10.dp))
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Sessions: $taken / $assigned taken",
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = TextSecondary
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = statusColor.copy(alpha = 0.14f)
+                                                        ) {
+                                                            Text(
+                                                                text = if (remaining > 0) "$remaining left" else "Limit reached",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = statusColor,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                    LinearProgressIndicator(
+                                                        progress = { quotaRatio },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(5.dp)
+                                                            .clip(RoundedCornerShape(4.dp)),
+                                                        color = statusColor,
+                                                        trackColor = SegmentTrack
+                                                    )
+                                                }
+
                                                 if (isSelected) {
+                                                    val hasRemainingQuota = remaining == null || remaining > 0
                                                     Spacer(modifier = Modifier.height(14.dp))
                                                     HorizontalDivider(color = CardBorder)
                                                     Spacer(modifier = Modifier.height(14.dp))
@@ -578,6 +697,16 @@ fun TeacherScreen(
                                                                 modifier = Modifier.weight(1f)
                                                             )
                                                         }
+                                                    }
+
+                                                    if (!hasRemainingQuota) {
+                                                        Spacer(modifier = Modifier.height(12.dp))
+                                                        Text(
+                                                            text = "All $assigned assigned sessions for ${course.code} have been taken.",
+                                                            fontSize = 12.sp,
+                                                            color = ErrorRed,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
                                                     }
 
                                                     Spacer(modifier = Modifier.height(16.dp))
@@ -617,6 +746,7 @@ fun TeacherScreen(
                                                                         sessionRemainingSeconds = chosenDurationSeconds
                                                                         liveSubTab = LiveSubTab.REMAINING
                                                                         viewMode = TeacherViewMode.BROADCASTING
+                                                                        loadHomeData()
                                                                         if (currentToken.isNotEmpty()) {
                                                                             transmitter.start(currentToken, coroutineScope)
                                                                         }
@@ -630,20 +760,24 @@ fun TeacherScreen(
                                                                 }
                                                             }
                                                         },
-                                                        enabled = !isStarting,
+                                                        enabled = !isStarting && hasRemainingQuota,
                                                         shape = RoundedCornerShape(14.dp),
-                                                        colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = AccentGold,
+                                                            disabledContainerColor = ButtonPrimaryDisabled
+                                                        ),
                                                         modifier = Modifier.fillMaxWidth().height(48.dp)
                                                     ) {
                                                         if (isStarting) {
-                                                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
+                                                            CircularProgressIndicator(color = TextPrimary, modifier = Modifier.size(20.dp))
                                                         } else {
-                                                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = TextPrimary)
+                                                            val ctaColor = if (hasRemainingQuota) OnGold else TextSecondary
+                                                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = ctaColor)
                                                             Spacer(modifier = Modifier.width(8.dp))
                                                             Text(
                                                                 text = "Start Class (${course.code} · Div $division)",
                                                                 fontWeight = FontWeight.Bold,
-                                                                color = TextPrimary
+                                                                color = ctaColor
                                                             )
                                                         }
                                                     }
@@ -654,79 +788,294 @@ fun TeacherScreen(
                                 }
                             }
                         } else {
-                            // HISTORY TAB (Reopen any past class anytime to view or edit attendance)
-                            if (historySessions.isEmpty()) {
-                                EmptyStateBox(
-                                    icon = Icons.Default.History,
-                                    title = "No Past Classes Yet",
-                                    subtitle = "Completed attendance sessions will appear here for later edits."
-                                )
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                            // HISTORY TAB (Filter by Subject, Division, Date -> Search on demand)
+                            val selectedFilterCourse = courses.firstOrNull { it.id == historyCourseFilterId }
+                            val availableDivisions = remember(courses, historyCourseFilterId) {
+                                val src = if (selectedFilterCourse != null) listOf(selectedFilterCourse) else courses
+                                src.flatMap { it.divisions }
+                                    .map { it.trim().uppercase() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct()
+                                    .ifEmpty { listOf("A") }
+                            }
+                            val todayIso = remember { localDateOffsetIso(0) }
+                            val yesterdayIso = remember { localDateOffsetIso(-1) }
+                            val hasAnyFilter = historyCourseFilterId != null || historyDivisionFilter != null || historyDateFilter != null
+
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Compact Filter Panel
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = CardSurface),
+                                    border = BorderStroke(1.dp, CardBorder),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    items(historySessions, key = { it.id }) { item ->
-                                        Card(
-                                            shape = RoundedCornerShape(16.dp),
-                                            colors = CardDefaults.cardColors(containerColor = CardSurface),
-                                            border = BorderStroke(1.dp, CardBorder),
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        // 1. Subject Filter
+                                        Text("Subject", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable { openHistorySession(item) }
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(16.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Text(
-                                                            text = item.course?.code ?: "Course",
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 14.5.sp,
-                                                            color = BrandAccent
-                                                        )
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text(
-                                                            text = "Div ${item.division}",
-                                                            fontSize = 12.5.sp,
-                                                            color = TextPrimary
-                                                        )
+                                            FilterCategoryChip(
+                                                label = "All",
+                                                selected = historyCourseFilterId == null,
+                                                onClick = { historyCourseFilterId = null }
+                                            )
+                                            courses.forEach { c ->
+                                                FilterCategoryChip(
+                                                    label = c.code,
+                                                    selected = historyCourseFilterId == c.id,
+                                                    onClick = {
+                                                        historyCourseFilterId = c.id
+                                                        val validDivs = c.divisions.map { it.trim().uppercase() }
+                                                        if (historyDivisionFilter != null && !validDivs.contains(historyDivisionFilter)) {
+                                                            historyDivisionFilter = null
+                                                        }
                                                     }
-                                                    Spacer(modifier = Modifier.height(3.dp))
-                                                    Text(
-                                                        text = item.course?.name ?: "",
-                                                        fontSize = 13.sp,
-                                                        color = TextSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                    Text(
-                                                        text = formatIsoDate(item.startTime),
-                                                        fontSize = 11.5.sp,
-                                                        color = TextMuted
-                                                    )
-                                                }
+                                                )
+                                            }
+                                        }
 
-                                                Column(horizontalAlignment = Alignment.End) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = SuccessGreen.copy(alpha = 0.14f)
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        // 2. Division Filter
+                                        Text("Division", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilterCategoryChip(
+                                                label = "All",
+                                                selected = historyDivisionFilter == null,
+                                                onClick = { historyDivisionFilter = null }
+                                            )
+                                            availableDivisions.forEach { div ->
+                                                FilterCategoryChip(
+                                                    label = "Div $div",
+                                                    selected = historyDivisionFilter == div,
+                                                    onClick = { historyDivisionFilter = div }
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        // 3. Date Filter
+                                        Text("Date", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilterCategoryChip(
+                                                label = "Any Date",
+                                                selected = historyDateFilter == null,
+                                                onClick = { historyDateFilter = null }
+                                            )
+                                            FilterCategoryChip(
+                                                label = "Today",
+                                                selected = historyDateFilter == todayIso,
+                                                onClick = { historyDateFilter = todayIso }
+                                            )
+                                            FilterCategoryChip(
+                                                label = "Yesterday",
+                                                selected = historyDateFilter == yesterdayIso,
+                                                onClick = { historyDateFilter = yesterdayIso }
+                                            )
+                                            val isCustomDate = historyDateFilter != null && historyDateFilter != todayIso && historyDateFilter != yesterdayIso
+                                            FilterCategoryChip(
+                                                label = if (isCustomDate) formatDateChipLabel(historyDateFilter!!) else "Pick Date",
+                                                selected = isCustomDate,
+                                                onClick = { showHistoryDatePicker = true }
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(12.dp))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (hasAnyFilter || hasSearchedHistory) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        historyCourseFilterId = null
+                                                        historyDivisionFilter = null
+                                                        historyDateFilter = null
+                                                        historySessions = emptyList()
+                                                        hasSearchedHistory = false
+                                                        historySearchError = null
+                                                    },
+                                                    enabled = !isSearchingHistory,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    border = BorderStroke(1.dp, InputBorder),
+                                                    modifier = Modifier.height(44.dp)
+                                                ) {
+                                                    Text("Clear", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                            Button(
+                                                onClick = { searchPastClasses() },
+                                                enabled = !isSearchingHistory,
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
+                                                modifier = Modifier.weight(1f).height(44.dp)
+                                            ) {
+                                                if (isSearchingHistory) {
+                                                    CircularProgressIndicator(color = TextPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                                } else {
+                                                    Icon(Icons.Default.Search, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Search Classes", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Surface any unfinalized session immediately even before searching
+                                unfinalizedCurrentSession?.let { pending ->
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = AccentGold.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, AccentGold.copy(alpha = 0.5f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { openHistorySession(pending) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Unfinalized: ${pending.course?.code ?: "Session"} · Div ${pending.division}",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = AccentGold
+                                                )
+                                                Text(
+                                                    text = "Tap to review & finalize before logging out",
+                                                    fontSize = 11.5.sp,
+                                                    color = TextSecondary
+                                                )
+                                            }
+                                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = AccentGold, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    when {
+                                        isSearchingHistory -> {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(color = BrandBlue)
+                                            }
+                                        }
+                                        historySearchError != null -> {
+                                            EmptyStateBox(
+                                                icon = Icons.Default.ErrorOutline,
+                                                title = "Could Not Load Classes",
+                                                subtitle = historySearchError!!,
+                                                tint = ErrorRed
+                                            )
+                                        }
+                                        !hasSearchedHistory -> {
+                                            EmptyStateBox(
+                                                icon = Icons.Default.FilterList,
+                                                title = "Search Past Classes",
+                                                subtitle = "Select Subject, Division, or Date above and tap Search Classes to load attendance."
+                                            )
+                                        }
+                                        historySessions.isEmpty() -> {
+                                            EmptyStateBox(
+                                                icon = Icons.Default.History,
+                                                title = "No Matching Classes",
+                                                subtitle = "Try changing your Subject, Division, or Date filter."
+                                            )
+                                        }
+                                        else -> {
+                                            LazyColumn(
+                                                modifier = Modifier.fillMaxSize(),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                items(historySessions, key = { it.id }) { item ->
+                                                    Card(
+                                                        shape = RoundedCornerShape(16.dp),
+                                                        colors = CardDefaults.cardColors(containerColor = CardSurface),
+                                                        border = BorderStroke(1.dp, CardBorder),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable { openHistorySession(item) }
                                                     ) {
-                                                        Text(
-                                                            text = "${item.presentCount}/${item.totalCount} Present",
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = SuccessGreen,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                    if (item.status == "reviewing") {
-                                                        Spacer(modifier = Modifier.height(4.dp))
-                                                        Text("Needs Finalize", fontSize = 11.sp, color = Color(0xFFFFB300), fontWeight = FontWeight.SemiBold)
+                                                        Row(
+                                                            modifier = Modifier.padding(16.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                    Text(
+                                                                        text = item.course?.code ?: "Course",
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        fontSize = 14.5.sp,
+                                                                        color = BrandAccent
+                                                                    )
+                                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                                    Text(
+                                                                        text = "Div ${item.division}",
+                                                                        fontSize = 12.5.sp,
+                                                                        color = TextPrimary
+                                                                    )
+                                                                }
+                                                                Spacer(modifier = Modifier.height(3.dp))
+                                                                Text(
+                                                                    text = item.course?.name ?: "",
+                                                                    fontSize = 13.sp,
+                                                                    color = TextSecondary,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Spacer(modifier = Modifier.height(4.dp))
+                                                                Text(
+                                                                    text = formatIsoDate(item.startTime),
+                                                                    fontSize = 11.5.sp,
+                                                                    color = TextMuted
+                                                                )
+                                                            }
+
+                                                            Column(horizontalAlignment = Alignment.End) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    color = SuccessGreen.copy(alpha = 0.14f)
+                                                                ) {
+                                                                    Text(
+                                                                        text = "${item.presentCount}/${item.totalCount} Present",
+                                                                        fontSize = 12.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = SuccessGreen,
+                                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                                    )
+                                                                }
+                                                                if (item.status == "reviewing") {
+                                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                                    Text("Needs Finalize", fontSize = 11.sp, color = AccentGold, fontWeight = FontWeight.SemiBold)
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -791,7 +1140,7 @@ fun TeacherScreen(
                                             text = "%02d:%02d".format(mins, secs),
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.ExtraBold,
-                                            color = if (sessionRemainingSeconds <= 15) ErrorRed else BrandAccent,
+                                            color = if (sessionRemainingSeconds <= 15) ErrorRed else AccentGold,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
@@ -836,7 +1185,7 @@ fun TeacherScreen(
                                     horizontalArrangement = Arrangement.SpaceEvenly
                                 ) {
                                     MetricPill("Present", presentList.size, SuccessGreen)
-                                    MetricPill("Review", reviewsQueue.size, Color(0xFFFFB300))
+                                    MetricPill("Review", reviewsQueue.size, AccentGold)
                                     MetricPill("Remaining", absentList.size, ErrorRed)
                                 }
 
@@ -860,9 +1209,9 @@ fun TeacherScreen(
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(2f).height(40.dp)
                                     ) {
-                                        Icon(Icons.Default.Stop, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Stop, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Stop Broadcast", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text("Stop Broadcast", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -879,7 +1228,7 @@ fun TeacherScreen(
                         ) {
                             listOf(
                                 Triple(LiveSubTab.REMAINING, "Remaining (${absentList.size})", ErrorRed),
-                                Triple(LiveSubTab.REVIEW, "Review (${reviewsQueue.size})", Color(0xFFFFB300)),
+                                Triple(LiveSubTab.REVIEW, "Review (${reviewsQueue.size})", AccentGold),
                                 Triple(LiveSubTab.PRESENT, "Present (${presentList.size})", SuccessGreen)
                             ).forEach { (tab, title, tint) ->
                                 val active = liveSubTab == tab
@@ -964,7 +1313,7 @@ fun TeacherScreen(
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = CardSurface),
-                            border = BorderStroke(1.2.dp, Color(0xFFFFB300).copy(alpha = 0.6f)),
+                            border = BorderStroke(1.2.dp, AccentGold.copy(alpha = 0.6f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
@@ -977,7 +1326,7 @@ fun TeacherScreen(
                                         text = "Broadcast Ended · Review & Override",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp,
-                                        color = Color(0xFFFFB300)
+                                        color = AccentGold
                                     )
                                     Text(
                                         text = "${presentList.size}/${presentList.size + absentList.size + reviewList.size} Present",
@@ -1007,7 +1356,7 @@ fun TeacherScreen(
                                         text = "NEEDS PHOTO REVIEW (${reviewsQueue.size})",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFFFFB300)
+                                        color = AccentGold
                                     )
                                 }
                                 items(reviewsQueue, key = { "wrap_rev_" + it.attendanceId }) { item ->
@@ -1095,16 +1444,19 @@ fun TeacherScreen(
                         Button(
                             onClick = { handleFinalizeSession() },
                             enabled = !isFinalizing,
-                            colors = ButtonDefaults.buttonColors(containerColor = ButtonPrimary),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentGold,
+                                disabledContainerColor = ButtonPrimaryDisabled
+                            ),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
                             if (isFinalizing) {
-                                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
+                                CircularProgressIndicator(color = TextPrimary, modifier = Modifier.size(20.dp))
                             } else {
-                                Icon(Icons.Default.DoneAll, contentDescription = null, tint = TextPrimary)
+                                Icon(Icons.Default.DoneAll, contentDescription = null, tint = OnGold)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("OK · Finalize & Save Class", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
+                                Text("OK · Finalize & Save Class", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = OnGold)
                             }
                         }
                     }
@@ -1117,12 +1469,7 @@ fun TeacherScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = {
-                                    activeSessionId = null
-                                    activeSessionInfo = null
-                                    viewMode = TeacherViewMode.HOME
-                                    loadHomeData()
-                                }) {
+                                IconButton(onClick = { exitHistoryEdit() }) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
                                 }
                                 Column {
@@ -1161,7 +1508,7 @@ fun TeacherScreen(
                         ) {
                             if (reviewsQueue.isNotEmpty()) {
                                 item {
-                                    Text("PENDING REVIEWS (${reviewsQueue.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFB300))
+                                    Text("PENDING REVIEWS (${reviewsQueue.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AccentGold)
                                 }
                                 items(reviewsQueue, key = { "hist_rev_" + it.attendanceId }) { item ->
                                     ReviewQueueCard(
@@ -1299,9 +1646,9 @@ fun TeacherScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = if (markingPresent) SuccessGreen else ErrorRed)
                     ) {
                         if (isSubmittingManual) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp))
+                            CircularProgressIndicator(color = TextPrimary, modifier = Modifier.size(16.dp))
                         } else {
-                            Text(if (markingPresent) "Confirm Present" else "Confirm Absent", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(if (markingPresent) "Confirm Present" else "Confirm Absent", color = TextPrimary, fontWeight = FontWeight.Bold)
                         }
                     }
                 },
@@ -1334,7 +1681,7 @@ fun TeacherScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ErrorRed)
                     ) {
-                        Text("Stop & Review", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("Stop & Review", color = TextPrimary, fontWeight = FontWeight.Bold)
                     }
                 },
                     dismissButton = {
@@ -1354,8 +1701,8 @@ fun TeacherScreen(
                     when (action) {
                         TeacherLogoutAction.STOP_AND_REVIEW -> handleStopBroadcastEarly()
                         TeacherLogoutAction.OPEN_UNFINALIZED -> {
-                            historySessions
-                                .firstOrNull { it.status == "reviewing" || it.status == "active" }
+                            (unfinalizedCurrentSession ?: historySessions
+                                .firstOrNull { it.status == "reviewing" || it.status == "active" })
                                 ?.let { openHistorySession(it) }
                         }
                         TeacherLogoutAction.NONE -> {}
@@ -1369,6 +1716,74 @@ fun TeacherScreen(
                 }
             )
         }
+
+        if (showHistoryDatePicker) {
+            val datePickerState = rememberDatePickerState()
+            DatePickerDialog(
+                onDismissRequest = { showHistoryDatePicker = false },
+                colors = DatePickerDefaults.colors(containerColor = CardSurface),
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            datePickerState.selectedDateMillis?.let { millis ->
+                                val utcFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                                    timeZone = TimeZone.getTimeZone("UTC")
+                                }
+                                historyDateFilter = utcFmt.format(Date(millis))
+                            }
+                            showHistoryDatePicker = false
+                        }
+                    ) {
+                        Text("Select", color = BrandAccent, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showHistoryDatePicker = false }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                }
+            ) {
+                DatePicker(state = datePickerState)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterCategoryChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) BrandBlue else InputSurface,
+        border = BorderStroke(1.dp, if (selected) BrandAccent else InputBorder),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) TextPrimary else TextSecondary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        )
+    }
+}
+
+private fun localDateOffsetIso(daysOffset: Int): String {
+    val cal = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, daysOffset)
+    }
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+}
+
+private fun formatDateChipLabel(isoDate: String): String {
+    return try {
+        val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(isoDate) ?: return isoDate
+        SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(parsed)
+    } catch (_: Exception) {
+        isoDate
     }
 }
 
@@ -1391,7 +1806,7 @@ private fun SelectableChip(
             text = label,
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else TextSecondary
+            color = if (selected) TextPrimary else TextSecondary
         )
     }
 }
@@ -1476,7 +1891,7 @@ private fun RosterActionCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.height(36.dp)
                 ) {
-                    Text(actionLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(actionLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
                 }
             }
         }
@@ -1495,7 +1910,7 @@ private fun ReviewQueueCard(
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = CardSurface),
-        border = BorderStroke(1.dp, Color(0xFFFFB300).copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, AccentGold.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1508,12 +1923,12 @@ private fun ReviewQueueCard(
                     Text(item.student.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
                     Text(item.student.collegeId, fontSize = 12.sp, color = TextSecondary)
                 }
-                Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFFFFB300).copy(alpha = 0.15f)) {
+                Surface(shape = RoundedCornerShape(8.dp), color = AccentGold.copy(alpha = 0.15f)) {
                     Text(
                         text = "Match: ${(item.matchScore * 100).toInt()}%",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFFB300),
+                        color = AccentGold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -1549,7 +1964,7 @@ private fun ReviewQueueCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).height(40.dp)
                 ) {
-                    Text("Approve", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Approve", color = TextPrimary, fontWeight = FontWeight.Bold)
                 }
             }
         }

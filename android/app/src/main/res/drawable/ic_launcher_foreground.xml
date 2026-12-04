@@ -5,11 +5,11 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- GAMS rotated diamond frame -->
+    <!-- GAMS rotated diamond frame in Charcoal & Dusty Purple -->
     <path
-        android:fillColor="#FF202642"
+        android:fillColor="#FF2B2B2E"
         android:pathData="M54,27 L81,54 L54,81 L27,54 Z"
-        android:strokeColor="#FF6B84FF"
+        android:strokeColor="#FF8E7CA0"
         android:strokeLineJoin="round"
         android:strokeWidth="3.5" />
 
@@ -17,7 +17,7 @@
     <path
         android:fillColor="#00000000"
         android:pathData="M54,34 L74,54 L54,74 L34,54 Z"
-        android:strokeColor="#447E95FF"
+        android:strokeColor="#55A594B8"
         android:strokeLineJoin="round"
         android:strokeWidth="1.2" />
 
@@ -25,19 +25,19 @@
     <path
         android:fillColor="#00000000"
         android:pathData="M62.5,46.8 A11,11 0 1,0 65,54 L55.5,54"
-        android:strokeColor="#FFFFFFFF"
+        android:strokeColor="#FFF5F3F7"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
         android:strokeWidth="4.2" />
 
-    <!-- Active proximity signal dot & wave -->
+    <!-- Selective Gold accent for active proximity signal -->
     <path
-        android:fillColor="#FF4ADE80"
+        android:fillColor="#FFF2C14E"
         android:pathData="M65.5,43 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
     <path
         android:fillColor="#00000000"
         android:pathData="M64,37.5 A9,9 0 0,1 70.5,44"
-        android:strokeColor="#FF4ADE80"
+        android:strokeColor="#FFF2C14E"
         android:strokeLineCap="round"
         android:strokeWidth="2.0" />
 </vector>

@@ -66,7 +66,10 @@ data class CourseDto(
     val department: String = "CSE",
     val semester: Int = 7,
     val divisions: List<String> = listOf("A"),
-    val enrolledCount: Int = 0
+    val enrolledCount: Int = 0,
+    val totalAssignedSessions: Int? = null,
+    val sessionsTaken: Int? = null,
+    val sessionsRemaining: Int? = null
 )
 
 data class CoursesResponse(
